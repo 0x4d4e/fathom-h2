@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms under GPLv3 section 7: see LICENSE.
+#
+# Host-side checks: the tests and the simulator built with warnings as errors,
+# and again under AddressSanitizer and UndefinedBehaviorSanitizer (the
+# simulator headless there: no SDL in a sanitized program).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+# A newer push to the same pull request or branch cancels the run before it.
+# The group's name is this workflow's own: called from another workflow,
+# github.workflow is the caller's, and a group shared with it would cancel it.
+concurrency:
+  group: fathom-host-tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie-slim
+      # an init as PID 1 reaps orphans: the tests wait for killed processes to be gone
+      options: --init
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: -Werror
+            cmake_args: -DFATHOM_WERROR=ON
+          - name: ASan + UBSan
+            cmake_args: >-
+              -DCMAKE_BUILD_TYPE=Debug
+              -DFATHOM_SIM_HEADLESS=ON
+              "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
+    env:
+      ASAN_OPTIONS: detect_leaks=1
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      # checkout needs git (and its certificates) before the package list can be read
+      - name: Install git
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install packages
+        run: grep -v '^#' docker/host-test-packages.txt | xargs apt-get install -y --no-install-recommends
+      - name: Configure
+        run: cmake -S . -B build -G Ninja ${{ matrix.cmake_args }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j"$(nproc)"

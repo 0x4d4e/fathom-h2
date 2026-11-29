@@ -351,7 +351,7 @@ static void card(void)
     /* an OPML outline with only its address (its title the address), and
      * addresses with another inside: each read back as added */
     remove(path);
-    pod_show_t o[3] = {{0}};
+    pod_show_t o[3] = {0};
     snprintf(o[0].url, sizeof o[0].url, "https://o.example/feed");
     snprintf(o[0].title, sizeof o[0].title, "%s", o[0].url);
     snprintf(o[1].url, sizeof o[1].url, "https://proxy.example/feed?u=http://b.example/rss");

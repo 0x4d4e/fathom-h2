@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms under GPLv3 section 7: see LICENSE.
+#
+# The Debian packages the host tests and the simulator need: installed by CI
+# (.github/workflows/ci.yml) and by the Dockerfile. One per line; # comments.
+build-essential
+cmake
+ninja-build
+pkg-config
+git
+ca-certificates
+# test_fathom_wifi.sh: the fake wpa_supplicant control socket
+python3
+libsdl2-dev
+libsqlite3-dev
+libflac-dev
+libmpg123-dev
+zlib1g-dev
+libjpeg-dev
+libavformat-dev
+libavcodec-dev
+libavutil-dev
+libvorbis-dev
+libogg-dev
+libmbedtls-dev

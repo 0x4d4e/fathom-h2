@@ -26,6 +26,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # USB-boot host tool (jztool-style)
         libusb-1.0-0-dev \
         ccache \
+        # the update image on Linux (tools/release/make-upt.sh)
+        genisoimage \
     && rm -rf /var/lib/apt/lists/*
 
 # Build as an unprivileged user; run.sh passes the Mac user's uid/gid.

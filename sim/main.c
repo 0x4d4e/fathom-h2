@@ -22,6 +22,7 @@
  *       [ / ] = hold Menu + wheel (brightness), , / . = hold Prev / Next (seek),
  *       T = next theme, Q = quit.
  */
+#define _GNU_SOURCE   /* nftw (glibc) */
 #include <FLAC/metadata.h>
 #include <FLAC/stream_encoder.h>
 #ifndef FATHOM_SIM_HEADLESS

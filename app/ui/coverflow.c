@@ -16,12 +16,12 @@ enum {
     RADIUS = 9,
 };
 
-typedef struct { int xl, w, hl, hr, keep; } quad_t;   /* its left edge, width, heights at its left and right, colour kept */
+typedef struct { int xl, w, hl, hr, keep; } flow_quad_t;   /* its left edge, width, heights at its left and right, colour kept */
 
 /* A turned cover a places out from the first (in FLOW_STEPs), on the right or the left */
-static quad_t turned(int a, int right)
+static flow_quad_t turned(int a, int right)
 {
-    quad_t q;
+    flow_quad_t q;
     int out = a * PITCH / FLOW_STEP;
     q.w = TURNED;
     q.xl = right ? MID_X + FLOW_COVER + GAP + out : MID_X - GAP - TURNED - out;
@@ -36,11 +36,11 @@ static quad_t turned(int a, int right)
 
 /* The cover at place x (FLOW_STEPs from the middle, either way): the middle
  * one, a turned one, or on its way between the two */
-static quad_t quad_at(int x)
+static flow_quad_t quad_at(int x)
 {
     int ax = abs(x);
     if (ax >= FLOW_STEP) return turned(ax - FLOW_STEP, x > 0);
-    quad_t mid = {MID_X, FLOW_COVER, FLOW_COVER, FLOW_COVER, 256}, side = turned(0, x > 0), q;
+    flow_quad_t mid = {MID_X, FLOW_COVER, FLOW_COVER, FLOW_COVER, 256}, side = turned(0, x > 0), q;
     q.xl = mid.xl + (side.xl - mid.xl) * ax / FLOW_STEP;
     q.w = mid.w + (side.w - mid.w) * ax / FLOW_STEP;
     q.hl = mid.hl + (side.hl - mid.hl) * ax / FLOW_STEP;
@@ -61,7 +61,7 @@ static inline uint16_t dimmed(uint16_t c, uint16_t bg, int keep)
 /* One cover as its quad: a column of the picture at a time. Across, the
  * cover is spread as a turned square's is (what is nearer takes more of the
  * width); down, each column is the cover's shrunk to its height. */
-static void draw_quad(uint16_t *out, const flow_cover_t *c, quad_t q, uint16_t bg, uint16_t blank)
+static void draw_quad(uint16_t *out, const flow_cover_t *c, flow_quad_t q, uint16_t bg, uint16_t blank)
 {
     if (q.w < 1 || q.keep <= 0) return;
     const uint16_t *src = c->full;

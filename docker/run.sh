@@ -22,7 +22,8 @@ if ! command -v docker >/dev/null 2>&1; then
     exit 1
 fi
 
-if ! docker image inspect "$image" >/dev/null 2>&1 || [ "$here/Dockerfile" -nt "$here/.built" ]; then
+if ! docker image inspect "$image" >/dev/null 2>&1 || [ "$here/Dockerfile" -nt "$here/.built" ] \
+        || [ "$here/host-test-packages.txt" -nt "$here/.built" ]; then
     docker build --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" -t "$image" "$here"
     touch "$here/.built"
 fi

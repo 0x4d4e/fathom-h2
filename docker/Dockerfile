@@ -30,6 +30,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         genisoimage \
     && rm -rf /var/lib/apt/lists/*
 
+# Host-side tests and simulator: the player's libraries (the list CI installs too).
+COPY host-test-packages.txt /tmp/
+RUN apt-get update \
+    && grep -v '^#' /tmp/host-test-packages.txt | xargs apt-get install -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* /tmp/host-test-packages.txt
+
 # Build as an unprivileged user; run.sh passes the Mac user's uid/gid.
 ARG UID=1000
 ARG GID=1000

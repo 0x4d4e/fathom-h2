@@ -41,8 +41,9 @@ target_compile_options(fathom-sim PRIVATE ${FATHOM_WARNINGS})
 find_package(ZLIB)
 if(ZLIB_FOUND)
   add_executable(make-logo ../tools/logo/make_logo.c)
-  target_include_directories(make-logo PRIVATE ${lvgl_SOURCE_DIR}/src/libs/tiny_ttf)
+  target_include_directories(make-logo SYSTEM PRIVATE ${lvgl_SOURCE_DIR}/src/libs/tiny_ttf)
   target_link_libraries(make-logo PRIVATE ZLIB::ZLIB m)
+  target_compile_options(make-logo PRIVATE ${FATHOM_WARNINGS})
 endif()
 
 # The UI redraws only what changed: nothing at rest or with the screen off, and

@@ -36,7 +36,6 @@
 #ifndef FATHOM_SIM_HEADLESS
 #include <SDL.h>
 #endif
-#include <ftw.h>
 #include <limits.h>
 #include <errno.h>
 #include <execinfo.h>
@@ -64,6 +63,7 @@
 #include "net/coverfind.h"
 #include "net/lyricfind.h"
 #include "net/radioicon.h"
+#include "net/update.h"
 #include "audio/crossfeed.h"
 #include "audio/width.h"
 #include "lvgl.h"
@@ -1583,11 +1583,6 @@ static int ww_scratch(char *dir, size_t cap)
     snprintf(dir, cap, "%s/fathom-wifi-wait-XXXXXX", t && *t ? t : "/tmp");
     if (!mkdtemp(dir) || chdir(dir) || mkdir("build", 0755)) { perror("wifi-wait: scratch folder"); return -1; }
     return 0;
-}
-static int ww_rm(const char *path, const struct stat *st, int type, struct FTW *f)
-{
-    (void)st; (void)type; (void)f;
-    return remove(path);
 }
 
 /* Radio's list with station `row` (1, 2) selected */
@@ -5682,7 +5677,7 @@ int main(int argc, char **argv)
     if (bench_s) return bench(themes, fonts, bench_s);
     if (wifi_wait) {
         int bad = ui_checks ? ui_check(themes, fonts) : type_test ? type_check(themes, fonts) : wifi_wait_check(themes, fonts);
-        nftw(scratch, ww_rm, 8, FTW_DEPTH | FTW_PHYS);
+        update_remove_tree(scratch);
         return bad;
     }
     rdir_set_fetch(sim_dir_fetch);

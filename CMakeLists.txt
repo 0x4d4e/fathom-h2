@@ -216,7 +216,7 @@ if(JPEG_FOUND)
 endif()
 # h2boot's fallback to the previous kernel: its own code, on a folder for a card
 fathom_test(bootpick SOURCES bootloader/fathom/bootpick.c DEFS BOOTPICK_HOST)
-fathom_test(bootlight SOURCES bootloader/fathom/bootlight.c DEFS BOOTLIGHT_HOST INCLUDES bootloader/fathom)
+fathom_test(bootlight SOURCES bootloader/fathom/bootlight.c DEFS BOOTLIGHT_HOST INCLUDES bootloader/fathom LIBS m)
 fathom_test(pcmring SOURCES app/audio/pcmring.c INCLUDES app)
 fathom_test(batlog LIBS fathom_core)
 fathom_test(wifitxt LIBS fathom_core)

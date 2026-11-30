@@ -152,6 +152,13 @@ printf 'aa:00:00:00:00:01\t2412\t-40\t[WPA2-PSK-CCMP][ESS]\t%s\naa:00:00:00:00:0
 out=$($T/fathom-wifi scan 0)
 check "scan: real names, best signal of each, saved marked" '[ "$out" = "$(printf "%s|-40|1|1\n-dash|-55|0|0\n%s|-60|0|0" "$A" "$Q")" ]'
 out=$($T/fathom-wifi status); check "status: the real name" '[ "$out" = "connected|$A|10.0.0.9|-50" ]'
+# WPA3: only SAE on every access point of a name: 2 (can't be joined); PSK+SAE
+# (WPA2/WPA3), or SAE on one access point and PSK on another: 1, joined as WPA2
+cp $T/st/scan $T/st/scan.keep
+printf 'aa:00:00:00:00:05\t2412\t-45\t[WPA2-SAE-CCMP][ESS]\tW3\naa:00:00:00:00:06\t2437\t-50\t[WPA2-PSK+SAE-CCMP][ESS]\tMixed\naa:00:00:00:00:07\t2412\t-52\t[WPA2-SAE-CCMP][MFP][ESS]\tTwo\naa:00:00:00:00:08\t2462\t-65\t[WPA2-PSK-CCMP][ESS]\tTwo\naa:00:00:00:00:09\t2462\t-75\t[RSN-SAE-CCMP][ESS]\tW3\n' > $T/st/scan
+out=$($T/fathom-wifi scan 0)
+check "scan: WPA3 only 2, WPA2/WPA3 and a name with a WPA2 access point 1" '[ "$out" = "$(printf "W3|-45|2|0\nMixed|-50|1|0\nTwo|-52|1|0")" ]'
+mv $T/st/scan.keep $T/st/scan
 check "ssid (for the hook): the real name" '[ "$($T/fathom-wifi ssid)" = "$A" ]'
 check "saved: the real names" '[ "$($T/fathom-wifi saved)" = "$(printf "Home\n%s" "$A")" ]'
 echo ok > $T/st/join; : > $T/st/calls
@@ -262,20 +269,34 @@ check "nvram: not written again when it's up to date" '[ $T/after -nt $NVB ]'
 printf 'boardflags=0x00404201\nmuxenab=0x10\nnew=1\n' > $NV; $T/fathom-wifi nvram
 check "nvram: made again from a newer stock file" 'grep -qx new=1 $NVB && grep -qx btc_mode=1 $NVB'
 printf 'muxenab=0x10\nbtc_mode=4\n' > $NV; rm -f $NVB; $T/fathom-wifi nvram
-check "nvram: a stock file with its own coexistence: kept, the country (EU) added" 'grep -qx btc_mode=4 $NVB && ! grep -q btc_mode=1 $NVB && grep -qx ccode=EU $NVB'
+check "nvram: a stock file with its own coexistence: kept, the country (DE) added" 'grep -qx btc_mode=4 $NVB && ! grep -q btc_mode=1 $NVB && grep -qx ccode=DE $NVB'
 rm -f $NV $NVB; $T/fathom-wifi nvram
 check "nvram: no stock file, nothing made" '[ ! -f $NVB ]'
-# ...and the country, from the player's time zone (none set: EU, channels 1 to 13)
+# ...and the country, from the player's time zone (none set: DE, channels 1 to 13; never EU,
+# which the chip's firmware takes for 1 to 11)
 printf 'boardflags=0x00404201\nccode=ALL\nregrev=0\n' > $NV; rm -f $NVB; $T/fathom-wifi nvram
-check "nvram: no time zone: EU (1 to 13), its regrev gone" 'grep -qx ccode=EU $NVB && ! grep -q ^regrev= $NVB && grep -qx btc_mode=1 $NVB'
+check "nvram: no time zone: DE (1 to 13), its regrev gone" 'grep -qx ccode=DE $NVB && ! grep -q ^regrev= $NVB && grep -qx btc_mode=1 $NVB'
 printf 'ui.theme = Studio Mint\nclock.tz = Paris, Berlin\n' > $T/settings.ini; $T/fathom-wifi nvram
 check "nvram: Paris, Berlin: DE, its regrev gone" 'grep -qx ccode=DE $NVB && ! grep -q ^regrev= $NVB && ! grep -q ccode=ALL $NVB && grep -qx btc_mode=1 $NVB'
 printf 'clock.tz = New York\n' > $T/settings.ini; $T/fathom-wifi nvram
 check "nvram: a zone changed: made again (US)" 'grep -qx ccode=US $NVB'
 printf 'clock.tz = UTC\n' > $T/settings.ini; $T/fathom-wifi nvram
-check "nvram: UTC: EU again" 'grep -qx ccode=EU $NVB'
+check "nvram: UTC: DE again" 'grep -qx ccode=DE $NVB'
+for z in "London GB" "Lisbon PT" "Athens, Helsinki GR"; do
+    printf 'clock.tz = %s\n' "${z% *}" > $T/settings.ini; $T/fathom-wifi nvram
+    check "nvram: ${z% *}: ${z##* }, not EU" "grep -qx ccode=${z##* } \$NVB"
+done
+# ...no zone: where the networks around say they are (the player's note, padded with spaces
+# to 64 bytes as file_put_small writes it): US's kind 1 to 11, JP's, the rest 1 to 13
+for c in "US US" "CA US" "JP JP" "FR DE" "GB DE"; do
+    printf '%s\n%62s' "${c% *}" "" > $T/wifi/country; printf 'clock.tz = UTC\n' > $T/settings.ini; $T/fathom-wifi nvram
+    check "nvram: no zone, the networks say ${c% *}: ${c##* }" "grep -qx ccode=${c##* } \$NVB"
+done
+printf 'clock.tz = Paris, Berlin\n' > $T/settings.ini; printf 'US\n' > $T/wifi/country; $T/fathom-wifi nvram
+check "nvram: a zone set wins over what the networks say" 'grep -qx ccode=DE $NVB'
+rm -f $T/wifi/country
 printf 'muxenab=0x10\nbtc_mode=4\n' > $NV; rm -f $NVB; printf 'clock.tz = London\n' > $T/settings.ini; $T/fathom-wifi nvram
-check "nvram: its own coexistence and a zone: the country added, its coexistence kept" 'grep -qx ccode=EU $NVB && grep -qx btc_mode=4 $NVB && ! grep -q btc_mode=1 $NVB'
+check "nvram: its own coexistence and a zone: the country added, its coexistence kept" 'grep -qx ccode=GB $NVB && grep -qx btc_mode=4 $NVB && ! grep -q btc_mode=1 $NVB'
 rm -f $NV $T/settings.ini
 
 # 9. Name lookups: the hook puts its options line in resolv.conf once, beside what udhcpc's
@@ -460,9 +481,10 @@ fresh 0.2; one > $CONF; cp $CONF $CONF.bak; two > $CONF.bad; one > $T/st/was; wp
 out=$($T/fathom-wifi on 2>$T/st/err); rc=$?
 check "on: never starts, a fuller .bad there: the file as it was, the fuller .bad kept" '[ $rc = 1 ] && cmp -s $CONF $T/st/was && [ "$(cat $CONF.bad)" = "$(two)" ]'
 # it fails once, then starts: the file was never the matter
-fresh 0.2; two > $CONF; cp $CONF $CONF.bak; rm -f $CONF.bad $CONF.bad2; wpa once
+fresh 0.2; two > $CONF; cp $CONF $CONF.bak; rm -f $CONF.bad $CONF.bad2; wpa once; : > $T/st/calls
 out=$($T/fathom-wifi on 2>$T/st/err); rc=$?; sleep 0.3
 check "on: wpa_supplicant fails once, then starts: Wi-Fi on" '[ "$out" = on ] && [ $rc = 0 ] && up_now && [ "$(cat $T/st/wpa-n)" = 2 ]'
+check "...protected management frames where offered (pmf 1)" 'grep -qx "set pmf 1" $T/st/calls'
 check "...networks.conf untouched, nothing set aside" '[ "$(cat $CONF)" = "$(two)" ] && [ ! -e $CONF.bad ] && [ ! -e $CONF.bad2 ]'
 # the file really is damaged past its first lines (and so is its copy): set aside, a fresh one
 fresh 0.2; cut > $CONF; cp $CONF $CONF.bak; rm -f $CONF.bad $CONF.bad2; wpa file

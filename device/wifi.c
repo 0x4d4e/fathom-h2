@@ -13,11 +13,14 @@
 #include "core/lang.h"
 #include "core/wifitxt.h"
 #include "core/wifiwhy.h"
+#include "core/wifictry.h"
+#include "core/fsafe.h"
 #include "core/lat.h"
 #include "core/clock.h"
 #include "core/thread.h"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -179,6 +182,8 @@ static int split_right(char *line, char **f, int n)
 }
 
 /* fathom-wifi status, read. Returns 1 if anything the UI shows changed. */
+static void learn_country(void);
+
 static int poll_status(void)
 {
     char out[256];
@@ -199,19 +204,21 @@ static int poll_status(void)
     snprintf(st.ip, sizeof st.ip, "%s", f[1]);
     st.dbm = *f[2] ? atoi(f[2]) : 0;
     pthread_mutex_lock(&W.mu);
-    int changed = memcmp(&st, &W.st, sizeof st) != 0;
+    int changed = memcmp(&st, &W.st, sizeof st) != 0, learn = 0;
     if (st.state != W.st.state) LAT("wifi: status %s", state);
     if (changed) {
         if (st.state == UI_WIFI_CONNECTED && W.st.state != UI_WIFI_CONNECTED) {
             snprintf(W.msg, sizeof W.msg, "%s", "Wi-Fi: %s");
             snprintf(W.msg_name, sizeof W.msg_name, "%s", st.ssid);
-            fprintf(stderr, "wifi: connected to %s (%s)\n", st.ssid, st.ip);
+            fprintf(stderr, "wifi: connected (%s)\n", st.ip);   /* (not its name: logs go into reports) */
+            learn = 1;
         }
         W.st = st;
         for (int i = 0; i < W.n_net; i++) W.net[i].connected = st.state == UI_WIFI_CONNECTED && !strcmp(W.net[i].ssid, st.ssid);
         changed_locked();
     }
     pthread_mutex_unlock(&W.mu);
+    if (learn) learn_country();
     return changed;
 }
 
@@ -271,6 +278,34 @@ static int wpa_listen(void)
     return -1;
 }
 
+/* Read as it comes, for as long as the join takes (up to 20 s): what isn't read
+ * waits in wpa_supplicant's own buffer, and in a crowded place (many networks
+ * coming and going) enough of it would make its replies to wpa_cli fail, the
+ * join with them (the overnight review of 2026-11-30). A thread of its own,
+ * the worker being in sh_run meanwhile; only it folds into w until it's
+ * joined, then wpa_listened takes what's left. */
+typedef struct {
+    int fd;
+    volatile int stop;
+    wifiwhy_info_t *w;
+} listening_t;
+
+static void *listen_run(void *arg)
+{
+    listening_t *l = arg;
+    char m[512];
+    while (!l->stop) {
+        struct pollfd pf = {.fd = l->fd, .events = POLLIN};
+        if (poll(&pf, 1, 200) <= 0) continue;
+        ssize_t n;
+        while ((n = recv(l->fd, m, sizeof m - 1, MSG_DONTWAIT)) > 0) {
+            m[n] = '\0';
+            wifiwhy_line(l->w, m);
+        }
+    }
+    return NULL;
+}
+
 /* ...and what it heard, folded into w; the listener put away */
 static void wpa_listened(int fd, wifiwhy_info_t *w)
 {
@@ -312,6 +347,48 @@ static int wpa_ctrl(const char *cmd)
 {
     char reply[64];
     return wpa_ask(cmd, reply, sizeof reply) >= 2 && !strncmp(reply, "OK", 2) ? 0 : -1;
+}
+
+/* The country the networks around say they're in (core/wifictry.h), noted on
+ * the card when it changes: fathom-wifi takes it at its next start when no time
+ * zone says where the H2 is (channels 1 to 11 where routers say US, 1 to 13
+ * elsewhere). Each network wpa_supplicant has heard, from its last scans, the
+ * one joined counting for three. Asked after a join and after a look for
+ * networks: a few dozen questions on its socket, no program run. */
+#define WIFI_COUNTRY "/mnt/sd/fathom/wifi/country"
+static void learn_country(void)
+{
+    static char reply[4096];                     /* (the worker's alone) */
+    char joined[18] = "", cmd[48];
+    if (wpa_ask("STATUS", reply, sizeof reply) > 0) {
+        const char *b = !strncmp(reply, "bssid=", 6) ? reply : strstr(reply, "\nbssid=");   /* (its first line, as a rule) */
+        if (b) sscanf(strchr(b, '=') + 1, "%17s", joined);
+    }
+    wifictry_t t;
+    wifictry_init(&t);
+    snprintf(cmd, sizeof cmd, "BSS FIRST MASK=0x403");          /* id, bssid, ie */
+    for (int i = 0; i < 64 && wpa_ask(cmd, reply, sizeof reply) > 0; i++) {
+        const char *id = strstr(reply, "id="), *bs = strstr(reply, "bssid="), *ie = strstr(reply, "ie=");
+        if (!id || id != reply) break;                         /* (FAIL, or nothing: the end) */
+        char cc[3];
+        if (ie && wifictry_from_ies(ie + 3, cc))
+            wifictry_vote(&t, cc, bs && joined[0] && !strncmp(bs + 6, joined, 17) ? 3 : 1);
+        snprintf(cmd, sizeof cmd, "BSS NEXT-%d MASK=0x403", atoi(id + 3));
+    }
+    const char *pick = wifictry_pick(&t);
+    if (!pick) return;
+    char had[8] = "";
+    FILE *f = fopen(WIFI_COUNTRY, "re");
+    if (f) {
+        if (fscanf(f, "%7s", had) != 1) had[0] = '\0';
+        fclose(f);
+    }
+    if (!strcmp(had, pick)) return;
+    char line[8];
+    snprintf(line, sizeof line, "%s\n", pick);
+    if (file_put_small(WIFI_COUNTRY, line, 1) == 0)
+        fprintf(stderr, "wifi: the networks here say %s (was %s): its rules from the next start without a time zone\n",
+                pick, had[0] ? had : "none");
 }
 
 /* While connected, fathom-wifi status counts its minute "without a
@@ -439,6 +516,7 @@ static void scan(void)
     W.list_wanted = 0;                           /* (it has its list) */
     changed_locked();
     pthread_mutex_unlock(&W.mu);
+    learn_country();                             /* (what was just heard) */
 }
 
 /* Which of the networks listed are saved, asked again: after a connect or a
@@ -518,7 +596,7 @@ static void noaddr_follow(void)
     }
     if (t - noaddr_since < NOADDR_MS || !link_up()) return;   /* (no link: still being let in, not this) */
     noaddr_ms = POLL_MS * 2;
-    fprintf(stderr, "wifi: joined %s, but no address in %d s: asking less often\n", ssid, NOADDR_MS / 1000);
+    fprintf(stderr, "wifi: joined, but no address in %d s: asking less often\n", NOADDR_MS / 1000);
     pthread_mutex_lock(&W.mu);
     snprintf(W.note, sizeof W.note, "%s", "No address");
     changed_locked();
@@ -641,14 +719,23 @@ static void do_cmd(int cmd, const char *ssid, const char *pass)
         wifiwhy_info_t why;                      /* (what wpa_supplicant says meanwhile: why, if it fails) */
         wifiwhy_init(&why);
         int lfd = wpa_listen();
+        listening_t lis = {.fd = lfd, .stop = 0, .w = &why};
+        pthread_t lt;
+        int reading = lfd >= 0 && pthread_create(&lt, NULL, listen_run, &lis) == 0;
         int st = sh_run(c, NULL, 0);             /* (not logged: it has the password) */
+        if (reading) {
+            lis.stop = 1;
+            pthread_join(lt, NULL);
+        }
         if (lfd >= 0) wpa_listened(lfd, &why);
         connect_st = st;
         memset(c, 0, sizeof c);
         memset(qp, 0, sizeof qp);
-        if (st) fprintf(stderr, "wifi: couldn't join %s (%d; why %d, code %d, channel %d)\n", ssid, st, (int)why.why, why.code, why.channel);
+        if (st) fprintf(stderr, "wifi: couldn't join (%d; why %d, code %d, channel %d)\n", st, (int)why.why, why.code, why.channel);
         if (st == 3) say("That password isn't valid: 8 to 63 characters");
         else if (st == 4) say_name("Wrong password for %s", ssid);
+        else if (st == 6 && why.why == WIFIWHY_NO_ANSWER && why.channel >= 12 && why.channel <= 14)
+            say_why(ssid, &why);                    /* (kept, but it may never answer there: the channel's hint) */
         else if (st == 6) say_name("Couldn't join %s yet", ssid);   /* (kept: joined when it answers) */
         else if (st) say_why(ssid, &why);           /* (what the network did, if wpa_supplicant said) */
         /* Joined: the address comes a moment later (fathom-wifi woke DHCP at

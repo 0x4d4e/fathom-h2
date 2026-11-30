@@ -2417,6 +2417,26 @@ static void uc_net_follow(void)
     advance(400);
 }
 
+/* A network that asks for WPA3 only (which the H2's Wi-Fi chip can't do) is
+ * listed but not joined: <Play> says why, with no password screen and no join */
+static void uc_wpa3_only(void)
+{
+    g_uc_net[0] = (ui_wifi_net_t){.ssid = "Newer net", .dbm = -45, .secured = UI_WIFI_WPA3_ONLY};
+    g_uc_nets = 1;
+    g_uc_joined[0] = 0;
+    uc_wifi_hooks();
+    ui_show("wifi");
+    advance(400);
+    int depth = ui_list_state(NULL, NULL, NULL);
+    UC(uc_open("Newer net") == 0);
+    UC(ui_list_state(NULL, NULL, NULL) == depth && !g_uc_joined[0]);
+    UC(ui_test_toast() && strstr(ui_test_toast(), "WPA3"));
+    advance(3000);
+    ui_set_hooks(&g_hooks);
+    ui_show("home");
+    advance(400);
+}
+
 /* The open menu's action `label`, with the wheel and <Play>, no time passing */
 static void uc_act(const char *label)
 {
@@ -3714,6 +3734,7 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_typing_kept();
     uc_ask_time_zone();
     uc_net_follow();
+    uc_wpa3_only();
     uc_delete_armed();
     uc_help_again();
     uc_welcome_menu();

@@ -26,6 +26,12 @@ int main(void)
     wifiwhy_info_t w = fold(ch13);
     CHECK(w.why == WIFIWHY_NO_ANSWER && w.channel == 13);
 
+    /* the same as the H2's brcmfmac says it: every failed join is status 16, never a timeout */
+    const char *brcm[] = {"<3>Trying to associate with 11:22:33:44:55:66 (SSID='Home' freq=2472 MHz)",
+                          "<3>CTRL-EVENT-ASSOC-REJECT bssid=11:22:33:44:55:66 status_code=16", NULL};
+    w = fold(brcm);
+    CHECK(w.why == WIFIWHY_NO_ANSWER && w.channel == 13);
+
     /* the SME's own words for it */
     const char *sme[] = {"<3>SME: Trying to authenticate with 11:22:33:44:55:66 (SSID='Home' freq=2437 MHz)",
                          "<3>SME: Authentication with 11:22:33:44:55:66 timed out.", NULL};

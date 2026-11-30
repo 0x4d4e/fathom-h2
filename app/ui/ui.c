@@ -2106,6 +2106,7 @@ static void list_item(const level_t *l, int i, char *main, size_t mn, char *meta
             const char *sig = w->dbm >= -55 ? "Strong" : w->dbm >= -67 ? "Good" : w->dbm >= -78 ? "Fair" : "Weak";
             if (w->connected) snprintf(meta, tn, "%s", tr("Connected"));
             else if (w->saved) snprintf(meta, tn, "%s", tr("Saved"));
+            else if (w->secured == UI_WIFI_WPA3_ONLY) snprintf(meta, tn, "%s", tr("WPA3 only"));
             else if (w->secured) snprintf(meta, tn, "%s", tr(sig));
             else tr_fill(meta, tn, "%s, open", tr(sig), NULL);
             *playing = w->connected;
@@ -3049,7 +3050,8 @@ static int row_opens(const level_t *l, int i)
     case L_WIFI: {
         int net;
         if (!S.hooks.wifi_do || wifi_row(i, &net) != WR_NET || net >= S.wifi_n) return 0;
-        return S.wifi[net].secured && !S.wifi[net].saved && !S.wifi[net].connected;
+        return S.wifi[net].secured && S.wifi[net].secured != UI_WIFI_WPA3_ONLY
+               && !S.wifi[net].saved && !S.wifi[net].connected;
     }
     default: return 0;
     }
@@ -7719,6 +7721,7 @@ static void open_selected(void)
         } else if (net < S.wifi_n) {
             const ui_wifi_net_t *w = &S.wifi[net];
             if (w->connected) ui_toast("Connected", 1000);
+            else if (w->secured == UI_WIFI_WPA3_ONLY && !w->saved) ui_toast("WPA3 only: the H2 can't join it", 2500);
             else if (w->saved || !w->secured) S.hooks.wifi_do(UI_WIFI_CONNECT, w->ssid, "");
             else if (!stack_full()) {                      /* a new network: its password */
                 snprintf(S.wifi_pass_ssid, sizeof S.wifi_pass_ssid, "%s", w->ssid);

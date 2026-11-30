@@ -74,6 +74,13 @@ static int leading_int(const char *s)
     return atoi(s);
 }
 
+/* A yes/no tag's value ("1", "true", "yes"): yes */
+static int tag_yes(const char *s)
+{
+    while (*s == ' ') s++;
+    return atoi(s) > 0 || !strncasecmp(s, "true", 4) || !strncasecmp(s, "yes", 3);
+}
+
 /* ---------- ReplayGain ---------- */
 
 /* REPLAYGAIN_TRACK_GAIN "-7.89 dB" and friends; R128_*_GAIN (Q7.8 dB from
@@ -115,6 +122,7 @@ static void flac_comment(tags_t *t, const char *entry, size_t len)
     } else if (KEY("TRACKNUMBER")) { set_str(val, sizeof val, v, vlen); t->track = leading_int(val); }
     else if (KEY("DISCNUMBER")) { set_str(val, sizeof val, v, vlen); t->disc = leading_int(val); }
     else if (KEY("CUESHEET")) t->has_cuesheet = 1;
+    else if (KEY("COMPILATION")) { set_str(val, sizeof val, v, vlen); t->compilation = tag_yes(val); }
     else if (klen > 5 && (!strncasecmp(entry, "REPLAYGAIN_", 11) || !strncasecmp(entry, "R128_", 5)) && klen < 32) {
         char key[32];
         memcpy(key, entry, klen);
@@ -411,6 +419,7 @@ static int id3_load(FILE *f, id3_t *id)
 static const char *const ID3_V22[][2] = {
     {"TT2", "TIT2"}, {"TP1", "TPE1"}, {"TP2", "TPE2"}, {"TAL", "TALB"}, {"TCO", "TCON"}, {"TCM", "TCOM"},
     {"TRK", "TRCK"}, {"TPA", "TPOS"}, {"TYE", "TYER"}, {"TXX", "TXXX"}, {"ULT", "USLT"},
+    {"TCP", "TCMP"},
 };
 
 /* Iterate frames: returns pointer to next frame body, fills id/size. A v2.2
@@ -547,6 +556,7 @@ static void read_id3_file(FILE *f, tags_t *t)
             else if (!strcmp(fid, "TRCK")) { id3_text(b, sz, tmp, sizeof tmp); t->track = leading_int(tmp); }
             else if (!strcmp(fid, "TPOS")) { id3_text(b, sz, tmp, sizeof tmp); t->disc = leading_int(tmp); }
             else if (!strcmp(fid, "TYER") || !strcmp(fid, "TDRC")) { id3_text(b, sz, tmp, sizeof tmp); t->year = leading_int(tmp); }
+            else if (!strcmp(fid, "TCMP")) { id3_text(b, sz, tmp, sizeof tmp); t->compilation = tag_yes(tmp); }   /* (iTunes') */
             else if (!strcmp(fid, "TXXX") && sz > 1 && (b[0] == 0 || b[0] == 3)) {
                 /* user text (Latin-1 or UTF-8): description, NUL, value */
                 const unsigned char *nul = memchr(b + 1, 0, sz - 1);
@@ -559,7 +569,8 @@ static void read_id3_file(FILE *f, tags_t *t)
                         if (vl >= sizeof val) vl = sizeof val - 1;
                         memcpy(val, nul + 1, vl);
                         val[vl] = '\0';
-                        rg_field(t, key, val);
+                        if (!strcasecmp(key, "COMPILATION")) t->compilation = tag_yes(val);
+                        else rg_field(t, key, val);
                     }
                 }
             }
@@ -1033,6 +1044,7 @@ static int read_ff(const char *path, tags_t *t)
     ff_rg(t, a);
     ff_rg(t, b);
     if (ff_get(a, b, "cuesheet")) t->has_cuesheet = 1;   /* WavPack, APE: an APEv2 Cuesheet tag */
+    if ((v = ff_get(a, b, "compilation"))) t->compilation = tag_yes(v);   /* (MP4's cpil, ID3's TCMP, APEv2's) */
 
     ff_codec_name(fc, par, t->codec, sizeof t->codec);
     t->sample_rate = (uint32_t)par->sample_rate;
@@ -1135,6 +1147,11 @@ int tags_read(const char *path, tags_t *t)
 
 static int tags_finish(const char *path, tags_t *t, int r)
 {
+    /* A compilation's song: one album for all its artists, as Swinsian and
+     * iTunes show it (their files are often kept in a folder per artist, and
+     * tagged with the flag rather than an album artist) */
+    if (r == 0 && t->compilation && (!t->album_artist[0] || !strcasecmp(t->album_artist, t->artist)))
+        set_str(t->album_artist, sizeof t->album_artist, "Various Artists", 15);
     if (r == 0 && !t->title[0]) {   /* fall back to the file name */
         const char *slash = strrchr(path, '/');
         const char *name = slash ? slash + 1 : path;

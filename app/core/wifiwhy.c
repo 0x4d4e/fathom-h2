@@ -51,6 +51,10 @@ int wifiwhy_channel(int mhz)
 static void said_no(wifiwhy_info_t *w, int code)
 {
     switch (code) {
+    case 16:   /* "timed out waiting for the next frame": nothing came back. And brcmfmac
+                * (the H2's) gives every join that fails this code, never a timeout */
+        keep(w, WIFIWHY_NO_ANSWER, 0);
+        break;
     case 17:                                        /* too many stations */
         keep(w, WIFIWHY_FULL, code);
         break;

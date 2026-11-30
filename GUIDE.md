@@ -222,7 +222,9 @@ symbols, Back deletes, Prev and Next move the cursor, and **Join** at the end of
 letters (one turn back from a) joins. Play always types a letter, so a doubled letter can
 be typed as quickly as you like. Saved networks are
 joined by themselves next time; Menu on one forgets it. If you use something that needs
-Wi-Fi while it's off, the H2 offers to turn it on.
+Wi-Fi while it's off, the H2 offers to turn it on. A network set to WPA3 only shows
+**WPA3 only** and can't be joined: the H2's Wi-Fi chip can't do WPA3. Routers set to
+WPA2/WPA3 work.
 
 Or type it on a computer instead: with the card in the computer (USB drive mode works),
 make a text file `wifi.txt` in the card's `fathom` folder, with your network's name and

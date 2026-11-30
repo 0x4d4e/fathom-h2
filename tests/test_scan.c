@@ -2003,6 +2003,170 @@ static void test_playlists_stopped(const char *dir)
     library_close(lib);
 }
 
+/* A compilation kept in a folder per artist, as Swinsian and iTunes leave
+ * it, and tagged with the compilation flag rather than an album artist: one
+ * album, by "Various Artists". And a library scanned before the flag was
+ * read: its upgrade reads those songs again (only those), keeping their
+ * plays and favourites. */
+static int write_comp(const char *path, const char *title, const char *artist, const char *album, int track,
+                      const char *flag)
+{
+    char tr[8];
+    snprintf(tr, sizeof tr, "%d", track);
+    return t_write_flac(path, &(t_flac_t){.frames = 441, .tags = {{"TITLE", title}, {"ARTIST", artist},
+                                                                  {"ALBUM", album}, {"TRACKNUMBER", tr},
+                                                                  {"COMPILATION", flag}}});
+}
+
+static void test_compilation(const char *dir)
+{
+    static const char *const ART[] = {"Alpha", "Beta", "Gamma"};
+    char music[300], path[700], db[300], art[300];
+    library_test_no_comp_merge(1);                 /* (the flag alone: without it, test_compilation_unflagged) */
+    snprintf(music, sizeof music, "%s/comp", dir);
+    mkdir(music, 0755);
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof path, "%s/%s", music, ART[i]);
+        mkdir(path, 0755);
+        snprintf(path, sizeof path, "%s/%s/%02d.flac", music, ART[i], i + 1);
+        CHECK(write_comp(path, ART[i], ART[i], "Tapper 70", i + 1, NULL) == 0);
+    }
+    snprintf(path, sizeof path, "%s/Alpha/solo.flac", music);         /* an album of its own: not read again */
+    CHECK(write_comp(path, "Solo", "Alpha", "Alpha Alone", 1, NULL) == 0);
+    snprintf(db, sizeof db, "%s/comp.db", dir);
+    snprintf(art, sizeof art, "%s/comp-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 4);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 70'") == 3);   /* (no flag: one per artist) */
+
+    /* The flag added to the files, their dates as they were (as an old
+     * scan saw them), the library from before (no comp_read); a play and a favourite */
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof path, "%s/%s/%02d.flac", music, ART[i], i + 1);
+        struct stat st;
+        CHECK(stat(path, &st) == 0);
+        CHECK(write_comp(path, ART[i], ART[i], "Tapper 70", i + 1, "1") == 0);
+        struct timeval tv[2] = {{st.st_mtime, 0}, {st.st_mtime, 0}};
+        CHECK(utimes(path, tv) == 0);
+    }
+    CHECK(t_db_exec(db, "UPDATE tracks SET favourite=1, play_count=4 WHERE title='Beta';"
+                        "DELETE FROM meta WHERE key='comp_read'") == SQLITE_OK);
+    lib = library_open(db, art);
+    CHECK(lib != NULL);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 3);   /* (Solo: left) */
+    CHECK(library_scan(lib, music, NULL, NULL) == 4);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 70'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(DISTINCT album_id) FROM tracks WHERE album='Tapper 70'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 70' AND album_artist='Various Artists'") == 3);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 0);
+    CHECK(t_db_int(db, "SELECT favourite=1 AND play_count=4 FROM tracks WHERE title='Beta'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM artists WHERE name='Various Artists'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Alpha Alone'") == 1);
+    /* the artists still have their songs (Artists: each one's own) */
+    CHECK(t_db_int(db, "SELECT COUNT(DISTINCT artist_id) FROM tracks WHERE album='Tapper 70'") == 3);
+
+    /* A new library with the flag: one album from the start */
+    snprintf(db, sizeof db, "%s/comp2.db", dir);
+    lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 4);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 70'") == 1);
+    library_test_no_comp_merge(0);
+}
+
+/* Compilations without the flag, as Swinsian can leave them: no album artist, a
+ * folder per artist. One album by Various Artists when the songs share a title,
+ * are by two artists at least, have track numbers that don't come twice and one
+ * year at most; two albums that happen to share a title (each from track 1, or
+ * of different years) stay apart, and an album with a guest ("feat.") stays its
+ * artist's. A song added later joins; a library from before is put right once. */
+static int write_song(const char *dir, const char *folder, const char *file, const char *artist, const char *album,
+                      int track, int year)
+{
+    char path[700], tr[8], yr[8];
+    snprintf(path, sizeof path, "%s/%s", dir, folder);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/%s/%s", dir, folder, file);
+    snprintf(tr, sizeof tr, "%d", track);
+    snprintf(yr, sizeof yr, "%d", year);
+    return t_write_flac(path, &(t_flac_t){.frames = 441, .tags = {{"TITLE", file}, {"ARTIST", artist},
+                                                                  {"ALBUM", album}, {"TRACKNUMBER", tr},
+                                                                  {"DATE", year ? yr : NULL}}});
+}
+
+static void test_compilation_unflagged(const char *dir)
+{
+    char music[300], db[300], art[300];
+    snprintf(music, sizeof music, "%s/compu", dir);
+    mkdir(music, 0755);
+    CHECK(write_song(music, "Alpha", "a.flac", "Alpha", "Tapper 71", 1, 2020) == 0);
+    CHECK(write_song(music, "Beta", "b.flac", "Beta", "Tapper 71", 2, 2020) == 0);
+    CHECK(write_song(music, "Gamma", "c.flac", "The Gamma", "Tapper 71", 3, 0) == 0);
+    CHECK(write_song(music, "Queen", "q1.flac", "Queen", "Greatest Hits", 1, 1981) == 0);
+    CHECK(write_song(music, "Queen", "q2.flac", "Queen", "Greatest Hits", 2, 1981) == 0);
+    CHECK(write_song(music, "Abba", "a1.flac", "ABBA", "Greatest Hits", 1, 1975) == 0);
+    CHECK(write_song(music, "Abba", "a2.flac", "ABBA", "Greatest Hits", 3, 1975) == 0);
+    CHECK(write_song(music, "Kay", "k.flac", "Kay", "Live", 1, 1990) == 0);
+    CHECK(write_song(music, "Elle", "l.flac", "Elle", "Live", 2, 2001) == 0);
+    CHECK(write_song(music, "Mo", "m1.flac", "Mo", "Thriller", 1, 1982) == 0);
+    CHECK(write_song(music, "Mo", "m2.flac", "Mo feat. Paul", "Thriller", 2, 1982) == 0);
+    snprintf(db, sizeof db, "%s/compu.db", dir);
+    snprintf(art, sizeof art, "%s/compu-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 11);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 71'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 71' AND album_artist='Various Artists'") == 3);
+    CHECK(t_db_int(db, "SELECT COUNT(DISTINCT artist_id) FROM tracks WHERE album='Tapper 71'") == 3);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Greatest Hits'") == 2);   /* (both have a track 1) */
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Live'") == 2);            /* (1990 and 2001) */
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Thriller'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album_artist='Various Artists' AND album<>'Tapper 71'") == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE search IS NULL") == 0);
+
+    /* a song of it added later joins it (a scan of what changed) */
+    t_sleep_ms(1100);
+    CHECK(write_song(music, "Delta", "d.flac", "Delta", "Tapper 71", 4, 2020) == 0);
+    lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 12);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 71'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 71' AND album_artist='Various Artists'") == 4);
+    CHECK(t_db_int(db, "SELECT ntracks FROM albums WHERE title='Tapper 71'") == 4);
+
+    /* a library from before: split by artist, put right once when it's opened, and
+     * the groups made again at the next scan */
+    snprintf(db, sizeof db, "%s/compu-old.db", dir);
+    library_test_no_comp_merge(1);
+    lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 12);
+    library_close(lib);
+    library_test_no_comp_merge(0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 71'") == 4);
+    lib = library_open(db, art);
+    CHECK(lib != NULL);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM meta WHERE key='comp_merged'") == 0);   /* (not at the open: the scan) */
+    CHECK(library_comps_pending(lib) == 1);                                          /* (the player starts one for it) */
+    CHECK(library_scan(lib, music, NULL, NULL) == 12);                               /* (no file changed) */
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT value FROM meta WHERE key='comp_merged'") == 1);
+    lib = library_open(db, art);
+    CHECK(lib && library_comps_pending(lib) == 0);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 71'") == 1);
+    CHECK(t_db_int(db, "SELECT ntracks FROM albums WHERE title='Tapper 71'") == 4);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Greatest Hits'") == 2);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE search IS NULL") == 0);
+    /* ...and only once: a scan with nothing changed looks no more */
+    CHECK(t_db_exec(db, "UPDATE tracks SET album_artist='' WHERE title='a.flac'") == SQLITE_OK);
+    lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 12);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album_artist=''  AND title='a.flac'") == 1);
+}
+
 int main(void)
 {
     char dir[200];
@@ -2026,5 +2190,7 @@ int main(void)
     test_groups_stopped(dir);
     test_playlists_stopped(dir);
     test_check_and_import(dir);
+    test_compilation(dir);
+    test_compilation_unflagged(dir);
     return t_result();
 }

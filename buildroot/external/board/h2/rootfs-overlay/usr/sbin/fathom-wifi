@@ -10,6 +10,7 @@
 #   fathom-wifi status            STATE|SSID|IP|SIGNAL (STATE: off, scanning,
 #                                 connecting, connected)
 #   fathom-wifi scan              SSID|DBM|SECURED|SAVED per network in range, best first
+#                                 (SECURED: 0 open, 1 a password, 2 WPA3 only)
 #   fathom-wifi saved             the saved networks' names
 #   fathom-wifi connect SSID [PASSWORD]   join a network (no password: open, or as
 #                                 saved) and save it once joined; exit 3: the
@@ -206,8 +207,13 @@ roomy() {
 # Settings > About > Clock gives the country it's in (or one with the same Wi-Fi
 # rules, where the firmware's own table lacks it), and the firmware's rules for
 # it; the US-style zones 1 to 11, as US rules say. No zone chosen (UTC), or one
-# not listed: EU, 1 to 13, so Wi-Fi works before anyone sets a clock. Taken at
-# each start of Wi-Fi: a zone changed counts from the next.
+# not listed: the rules of where the networks around say they are, the player
+# noting it from what they broadcast (US: 1 to 11), else DE, 1 to 13, so Wi-Fi
+# works before anyone sets a clock. Taken at each start of Wi-Fi: a zone
+# changed counts from the next.
+# Every code here was tried on the H2's chip (2026-11-30): each gives 1 to 13
+# (JP 1 to 14), but for US, 1 to 11 as meant, and EU: the firmware's EU is 1 to
+# 11, so a country of its own instead (GB, PT, GR), and DE for none.
 NV=${FW%.bin}.txt
 NVB=${FW%.bin}.hifiwalker,h2.txt
 country() {
@@ -217,7 +223,9 @@ country() {
     "Bogota, Lima") cc=CO ;;
     "Sao Paulo"|"Buenos Aires") cc=BR ;;
     "Paris, Berlin") cc=DE ;;
-    London|Lisbon|"Athens, Helsinki") cc=EU ;;
+    London) cc=GB ;;
+    Lisbon) cc=PT ;;
+    "Athens, Helsinki") cc=GR ;;
     Lagos) cc=NG ;;
     Johannesburg) cc=ZA ;;
     Istanbul) cc=TR ;;
@@ -231,7 +239,16 @@ country() {
     "China, Singapore") cc=SG ;;
     "Tokyo, Seoul") cc=JP ;;
     Adelaide|Brisbane|Sydney|Auckland) cc=NZ ;;
-    *) cc=EU ;;                                      # (UTC, none set: 1 to 13)
+    *)                                               # (UTC, none set: where the networks say)
+        # The country the networks around last said (the player notes it,
+        # core/wifictry.h): their rules' kind, US's 1 to 11 or JP's; else, and
+        # when none has said, DE: 1 to 13
+        lc=; [ -f $W/country ] && read -r lc _ < $W/country
+        case "$lc" in
+        US|CA|TW|PR) cc=US ;;
+        JP) cc=JP ;;
+        *) cc=DE ;;
+        esac ;;
     esac
 }
 nvram() {
@@ -456,6 +473,12 @@ on)
     cli set ap_scan 1 > /dev/null
     # wpa_supplicant's own list of networks heard: 40, not 200 (saved ones are kept first)
     cli set bss_max_count 40 > /dev/null
+    # Protected management frames where the network offers them (802.11w,
+    # optional: networks without go on as before). The firmware has them
+    # ("mfp"); brcmfmac reads the choice from the RSN element wpa_supplicant
+    # sends. Saved to networks.conf (pmf=1) with the next save, so later
+    # starts have it before their first join.
+    cli set pmf 1 > /dev/null
     # DHCP: in the background, renewing the address once there's one. It
     # starts before wpa_supplicant has joined a network (a few seconds), and
     # tries again 3 s after each try that brought nothing (-A 3; 20 s by
@@ -539,13 +562,19 @@ scan)
     [ "$(cli scan_results | wc -l)" -gt 1 ] || sleep 2
     saved=$(cli list_networks | tail -n +2 | cut -f2)
     # bssid freq signal flags ssid -> the best of each SSID, strongest first
-    # (compared as wpa_cli writes them; shown by their real names)
+    # (compared as wpa_cli writes them; shown by their real names). WPA3 only
+    # (2): every access point of the name asks for SAE and none for a
+    # password (PSK). The chip's firmware can't do SAE (no "sae" or "sae_ext"
+    # among its features: brcmfmac offers the supplicant none), so such a
+    # network can't be joined; WPA2/WPA3 ones ("PSK+SAE") are, as WPA2.
     cli scan_results | tail -n +2 | awk -F'\t' "$AWK_SSID"'
     BEGIN { ssid_init() }
     $5 != "" && $5 !~ /^\\x00/ {
         sec = ($4 ~ /WPA|WEP|SAE/) ? 1 : 0
+        w3 = ($4 ~ /SAE/ && $4 !~ /PSK/) ? 1 : 0
+        only3[$5] = ($5 in best) ? only3[$5] && w3 : w3
         if (!($5 in best) || $3 > best[$5]) { best[$5] = $3; s[$5] = sec }
-    } END { for (n in best) print best[n] "\t" n "\t" s[n] "\t" fmt(n) }' | sort -rn | \
+    } END { for (n in best) print best[n] "\t" n "\t" (s[n] && only3[n] ? 2 : s[n]) "\t" fmt(n) }' | sort -rn | \
     while IFS="$(printf '\t')" read -r dbm ssid sec f; do
         sv=0
         case "$nl$saved$nl" in *"$nl$ssid$nl"*) sv=1 ;; esac

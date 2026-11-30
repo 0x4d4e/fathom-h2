@@ -77,6 +77,9 @@ enum { UI_BT_TOGGLE, UI_BT_SCAN, UI_BT_PRESS, UI_BT_FORGET, UI_BT_RANGE };
 /* Wi-Fi (Settings > Wi-Fi): the state, a network in range, what to do */
 typedef enum { UI_WIFI_OFF, UI_WIFI_ON, UI_WIFI_CONNECTING, UI_WIFI_CONNECTED } ui_wifi_state_t;
 typedef struct { int state; char ssid[33]; char ip[16]; int dbm; } ui_wifi_status_t;
+/* secured: 0 open, 1 a password, UI_WIFI_WPA3_ONLY a network that asks for
+ * WPA3 (SAE) only, which the H2's Wi-Fi chip can't do: shown, not joined */
+enum { UI_WIFI_WPA3_ONLY = 2 };
 typedef struct { char ssid[33]; int dbm, secured, saved, connected; } ui_wifi_net_t;
 enum { UI_WIFI_TOGGLE, UI_WIFI_SCAN, UI_WIFI_CONNECT, UI_WIFI_FORGET };
 /* The network drive (Settings > Network drive): the music folder over Wi-Fi */

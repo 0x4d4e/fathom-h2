@@ -29,13 +29,19 @@ typedef struct {
     uint32_t count;
     uint32_t artist;
     uint32_t album;
-    fx_t     score;  /* higher = earlier within its album */
-    fx_t     fresh;  /* 0 = heard just now .. 1 = not heard for 30+ days / never */
-    fx_t     pos;    /* position on the 0..1 line */
+    union {          /* (one, then the other: 32 bytes a unit, not 48; 0.8 MB less at 50,000 songs) */
+        fx_t score;  /* higher = earlier within its album (until the units are sorted by it) */
+        fx_t pos;    /* position on the 0..1 line (from then on) */
+    };
+    uint32_t heard_lo;  /* 1 - freshness, 0..1 in 32.32: how recently heard (33 bits: heard_hi) */
     uint8_t  tail;   /* contains a track from the previous cycle's tail */
     uint8_t  gap_artist;
     uint8_t  gap_album;
+    uint8_t  heard_hi;
 } unit_t;
+_Static_assert(sizeof(unit_t) == 32, "a unit in 32 bytes");
+
+static inline fx_t unit_heard(const unit_t *x) { return (fx_t)x->heard_hi << 32 | x->heard_lo; }
 
 void shuf_default_opts(shuf_opts_t *o, int64_t now)
 {
@@ -113,6 +119,41 @@ static void radix_sort(kv_t *a, kv_t *tmp, size_t n)
     if (from != a) memcpy(a, from, n * sizeof *a);
 }
 
+/* The units' order (ord, n of them) sorted by one of their keys, stable,
+ * least digit first: the same as radix_sort on (key, index) pairs gave,
+ * with a scratch of n indexes in place of two arrays of pairs (0.2 MB,
+ * not 1.6, at 50,000 songs). 0, or -1 without the memory. */
+enum { BY_POS, BY_SCORE_DOWN, BY_ARTIST_ALBUM };
+
+static inline uint64_t unit_key(const unit_t *x, int by)
+{
+    switch (by) {
+    case BY_POS: return (uint64_t)(x->pos + (FX_ONE << 4));            /* (positions lie well within +-16) */
+    case BY_SCORE_DOWN: return (uint64_t)((FX_ONE << 4) - x->score);   /* (higher scores first; scores too) */
+    default: return (uint64_t)x->artist << 32 | x->album;
+    }
+}
+
+static int sort_units(uint32_t *ord, uint32_t n, const unit_t *u, int by)
+{
+    uint32_t *tmp = malloc((size_t)n * sizeof *tmp);
+    if (!tmp) return -1;
+    uint64_t any = 0;
+    for (uint32_t i = 0; i < n; i++) any |= unit_key(&u[ord[i]], by);
+    uint32_t *from = ord, *to = tmp;
+    for (int shift = 0; shift < 64 && (any >> shift); shift += 11) {
+        uint32_t count[2048] = {0};
+        for (uint32_t i = 0; i < n; i++) count[(unit_key(&u[from[i]], by) >> shift) & 2047]++;
+        uint32_t at = 0;
+        for (int d = 0; d < 2048; d++) { uint32_t c = count[d]; count[d] = at; at += c; }
+        for (uint32_t i = 0; i < n; i++) to[count[(unit_key(&u[from[i]], by) >> shift) & 2047]++] = from[i];
+        uint32_t *sw = from; from = to; to = sw;
+    }
+    if (from != ord) memcpy(ord, from, (size_t)n * sizeof *ord);
+    free(tmp);
+    return 0;
+}
+
 static int cmp_u32(const void *a, const void *b)
 {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
@@ -178,13 +219,18 @@ long shuf_build(const shuf_track_t *t, size_t n, const shuf_opts_t *o,
     if (n == 0) return 0;
     if (n > UINT32_MAX / 2) return -1;
 
+    /* (memory: with 50,000 songs a Shuffle all's build was the H2's peak, ~7 MB
+     * with the songs' rows, and the player was killed for it with Wi-Fi,
+     * Bluetooth and the network drive on (2026-11-30). The members' sort
+     * reuses its keys' second half for its copy, and the units are made after
+     * the keys are gone: ~4.6 MB.) */
     member_t *m = malloc(n * sizeof *m);
-    unit_t *u = malloc(n * sizeof *u);
-    uint32_t *ord = malloc(n * sizeof *ord);
+    unit_t *u = NULL;
+    uint32_t *ord = NULL;
     uint32_t *tail = NULL;
     if (prev_tail && prev_tail_n) tail = malloc(prev_tail_n * sizeof *tail);
-    if (!m || !u || !ord || (prev_tail_n && prev_tail && !tail)) {
-        free(m); free(u); free(ord); free(tail);
+    if (!m || (prev_tail_n && prev_tail && !tail)) {
+        free(m); free(tail);
         return -1;
     }
 
@@ -211,14 +257,15 @@ long shuf_build(const shuf_track_t *t, size_t n, const shuf_opts_t *o,
         mm->idx = i;
     }
     if (nm == 0) {
-        free(m); free(u); free(ord); free(tail);
+        free(m); free(tail);
         return 0;
     }
     /* (grouped members by album or unit, disc, track; standalone ones each
      * their own: the same order cmp_member gives, keys side by side) */
+    _Static_assert(sizeof(member_t) <= sizeof(kv_t), "the sorted members are written over the sort's spare keys");
     kv_t *kv = malloc(2 * (size_t)nm * sizeof *kv), *kv2 = kv ? kv + nm : NULL;
-    member_t *ms = kv ? malloc((size_t)nm * sizeof *ms) : NULL;
-    if (kv && ms) {
+    member_t *ms = (member_t *)kv2;   /* (radix_sort leaves its result in kv: kv2 is free after it) */
+    if (kv) {
         int fits = 1;
         for (uint32_t i = 0; i < nm; i++) {
             fits &= m[i].key < 0x80000000u;
@@ -232,7 +279,14 @@ long shuf_build(const shuf_track_t *t, size_t n, const shuf_opts_t *o,
             memcpy(m, ms, (size_t)nm * sizeof *m);
         } else qsort(m, nm, sizeof *m, cmp_member);
     } else qsort(m, nm, sizeof *m, cmp_member);
-    free(ms);
+    free(kv);
+
+    u = malloc((size_t)nm * sizeof *u);               /* (a unit per member at most) */
+    ord = malloc((size_t)nm * sizeof *ord);
+    if (!u || !ord) {
+        free(m); free(u); free(ord); free(tail);
+        return -1;
+    }
 
     if (tail) {
         memcpy(tail, prev_tail, prev_tail_n * sizeof *tail);
@@ -264,10 +318,13 @@ long shuf_build(const shuf_track_t *t, size_t n, const shuf_opts_t *o,
             if ((int64_t)m[u[k].first + j].idx == o->first)
                 first_unit = (int32_t)k;
         }
-        u[k].fresh = fresh / u[k].count;
+        fresh /= u[k].count;                          /* (0 = heard just now .. 1 = not for 30+ days, or never) */
+        fx_t heard = FX_ONE - fresh;
+        u[k].heard_lo = (uint32_t)heard;
+        u[k].heard_hi = (uint8_t)(heard >> 32);
         u[k].score = (fx_t)rng_u32(&rng);
         if (o->freshness)
-            u[k].score += fx_w(u[k].fresh, w_fresh) - fx_w(skip / u[k].count, w_skip);
+            u[k].score += fx_w(fresh, w_fresh) - fx_w(skip / u[k].count, w_skip);
         ord[k] = k;
     }
 
@@ -275,16 +332,8 @@ long shuf_build(const shuf_track_t *t, size_t n, const shuf_opts_t *o,
     g_units = u;
     /* by artist, album, then best score first (as cmp_artist_album_score):
      * by score, then, keeping that order, by artist and album */
-    if (kv && nu <= nm) {
-        for (uint32_t k = 0; k < nu; k++) {
-            kv[k].key = (uint64_t)((FX_ONE << 4) - u[k].score);   /* (higher scores first; scores lie well within +-16) */
-            kv[k].v = k;
-        }
-        radix_sort(kv, kv2, nu);
-        for (uint32_t k = 0; k < nu; k++) kv[k].key = (uint64_t)u[kv[k].v].artist << 32 | u[kv[k].v].album;
-        radix_sort(kv, kv2, nu);
-        for (uint32_t k = 0; k < nu; k++) ord[k] = kv[k].v;
-    } else qsort(ord, nu, sizeof *ord, cmp_artist_album_score);
+    if (sort_units(ord, nu, u, BY_SCORE_DOWN) || sort_units(ord, nu, u, BY_ARTIST_ALBUM))
+        qsort(ord, nu, sizeof *ord, cmp_artist_album_score);
     for (uint32_t a = 0; a < nu;) {
         uint32_t a_end = a;
         while (a_end < nu && u[ord[a_end]].artist == u[ord[a]].artist) a_end++;
@@ -310,21 +359,12 @@ long shuf_build(const shuf_track_t *t, size_t n, const shuf_opts_t *o,
             x->gap_artist = gap;
             /* recently heard songs move later in the whole cycle; the repair pass re-spaces */
             if (o->freshness)
-                x->pos += fx_w(FX_ONE - x->fresh, w_recent);
+                x->pos += fx_w(unit_heard(x), w_recent);
         }
         a = a_end;
     }
     /* along the 0..1 line (positions run from a little below 0 to under 3) */
-    if (kv && nu <= nm) {
-        for (uint32_t k = 0; k < nu; k++) {
-            kv[k].key = (uint64_t)(u[ord[k]].pos + (FX_ONE << 4));
-            kv[k].v = ord[k];
-        }
-        radix_sort(kv, kv2, nu);
-        for (uint32_t k = 0; k < nu; k++) ord[k] = kv[k].v;
-    } else qsort(ord, nu, sizeof *ord, cmp_pos);
-    free(kv);
-    kv = NULL;
+    if (sort_units(ord, nu, u, BY_POS)) qsort(ord, nu, sizeof *ord, cmp_pos);
 
     /* 4. A requested first track goes to the front. */
     uint32_t fixed = 0;

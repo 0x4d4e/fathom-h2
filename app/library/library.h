@@ -166,6 +166,10 @@ void library_test_rebuild_groups(library_t *lib);
 /* tests: the groups rebuilt a statement a track for everything, as before the
  * shortcuts that leave out what the track before has written (1), or with them (0) */
 void library_test_groups_plain(int on);
+/* Tests: compilations without the flag not looked for (a library from before they were). */
+void library_test_no_comp_merge(int on);
+/* Tools: the compilations-without-the-flag pass alone, as a library from before gets it (songs changed, or -1). */
+int library_test_comp_merge(library_t *lib);
 /* (tests) 0: a first scan makes its groups afterwards, all at once, as it did before (1: as each song is added) */
 void library_test_groups_direct(int on);
 /* tests: what reads the FAT (NULL: fatwalk(), fatwalk.h) */
@@ -235,6 +239,9 @@ int  library_art_legacy(library_t *lib);
  * entry yet, and files it hadn't reached are missing. One background scan
  * finishes it. */
 int  library_scan_unfinished(library_t *lib);
+/* A scan is due for compilations (an updated library's songs to read again for the
+ * compilation flag, or its compilations without it to look for): once, after an update. */
+int  library_comps_pending(library_t *lib);
 /* After a stop that wasn't clean (a power cut): library_check() reads the
  * whole database through (SQLite's quick_check: seconds; a background
  * connection's job): 0 sound, -1 damaged. A check that couldn't be made (no

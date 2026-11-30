@@ -23,6 +23,9 @@ typedef struct {
     uint32_t duration_ms;
     int      has_picture;   /* embedded front cover present */
     int      has_cuesheet;  /* a CUE sheet in a tag (FLAC's CUESHEET, APEv2's Cuesheet): tags_cuesheet() */
+    int      compilation;   /* marked part of a compilation (ID3's TCMP, MP4's cpil, COMPILATION=1): then
+                             * with no album artist of its own, or its own artist's name there, its album
+                             * artist is "Various Artists" (tags_read), and the album stays one */
 
     /* ReplayGain (dB, referred to -18 LUFS; peaks 0..1 of full scale), when
      * tagged: REPLAYGAIN_* (FLAC, MP3 TXXX) or R128_* (moved to -18 LUFS). */

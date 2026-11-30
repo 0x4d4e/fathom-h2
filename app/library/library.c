@@ -163,6 +163,10 @@ int dir_of(const char *path, char *dir, size_t cap)
 }
 
 static void sql_sortkey(sqlite3_context *ctx, int argc, sqlite3_value **argv);
+static int comp_merge(sqlite3 *db, int dups);
+static int g_no_comp_merge;
+static void sql_various(sqlite3_context *ctx, int argc, sqlite3_value **argv);
+static void sql_artistkey(sqlite3_context *ctx, int argc, sqlite3_value **argv);
 
 /* An album as covers are looked for: library_album_info, library_albums_without_cover */
 #define ALBUM_INFO_SQL "SELECT al.id, al.key, al.title, al.year, ar.name FROM albums al" \
@@ -390,6 +394,8 @@ library_t *library_open(const char *db_path, const char *art_dir)
     static int strip_the = 1;
     sqlite3_create_function(lib->db, "sortkey", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, &strip_the, sql_sortkey, NULL, NULL);
     sqlite3_create_function(lib->db, "songkey", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_sortkey, NULL, NULL);
+    sqlite3_create_function(lib->db, "various", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_various, NULL, NULL);
+    sqlite3_create_function(lib->db, "artistkey", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_artistkey, NULL, NULL);
     int version = (int)db_int(lib->db, "PRAGMA user_version", 0, 0);
     if (version < LIB_SCHEMA_V) {
         if (sqlite3_exec(lib->db, SCHEMA, NULL, NULL, &err) != SQLITE_OK) {
@@ -400,6 +406,23 @@ library_t *library_open(const char *db_path, const char *art_dir)
         }
         migrate(lib, version);
     }
+    /* 0.24.1: the compilation flag read (tags.h: a compilation's songs one album, "Various Artists"):
+     * once, the songs that may be one split by artist (no album artist of their own, or their
+     * artist's name there, on an album whose title another album has too) read again at the next
+     * scan, which the listing being as it was no longer settles. Not the whole library: with
+     * 50,000 songs, minutes of reading. (Noted in meta, not the schema's version: main's 12.) */
+    if (db_int(lib->db, "SELECT value FROM meta WHERE key='comp_read'", 0, 0) != 1 &&
+        sqlite3_exec(lib->db,
+            "BEGIN;"
+            "UPDATE tracks SET mtime=0 WHERE cue=0"
+            " AND (COALESCE(album_artist,'')='' OR album_artist=artist COLLATE NOCASE)"
+            " AND album_id IN (SELECT id FROM albums WHERE title COLLATE NOCASE IN"
+            " (SELECT title FROM albums WHERE COALESCE(title,'')<>'' GROUP BY title COLLATE NOCASE HAVING COUNT(*)>1));"
+            "DELETE FROM meta WHERE key='scan_sig';"
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('comp_read', 1);"
+            "COMMIT",
+            NULL, NULL, NULL) != SQLITE_OK)
+        sqlite3_exec(lib->db, "ROLLBACK", NULL, NULL, NULL);
     bulk_end(lib);                                 /* (a first scan cut short left its indexes to build: before any list is asked for) */
     lib->row_album = prep(lib->db, "SELECT al.title, al.year, ar.name FROM albums al"
                                     " LEFT JOIN artists ar ON ar.id=al.artist_id WHERE al.id=?");
@@ -1265,6 +1288,75 @@ static void sort_key_ex(const char *in, char *out, size_t cap, int strip_the)
 void sort_key(const char *in, char *out, size_t cap) { sort_key_ex(in, out, cap, 1); }
 void library_sort_key(const char *name, int strip_the, char *out, size_t cap) { sort_key_ex(name, out, cap, strip_the); }
 
+/* various(album_artist): 1 if it marks a compilation ("Various Artists", "VA"...: keys.h) */
+static void sql_various(sqlite3_context *ctx, int argc, sqlite3_value **argv)
+{
+    (void)argc;
+    const unsigned char *s = sqlite3_value_text(argv[0]);
+    sqlite3_result_int(ctx, s && *s && key_is_various((const char *)s));
+}
+
+/* artistkey(artist): the key the groups take an artist by ("The X feat. Y": "x") */
+static void sql_artistkey(sqlite3_context *ctx, int argc, sqlite3_value **argv)
+{
+    (void)argc;
+    const unsigned char *s = sqlite3_value_text(argv[0]);
+    char k[600];
+    key_artist(s ? (const char *)s : "", NULL, k, sizeof k);
+    sqlite3_result_text(ctx, k, -1, SQLITE_TRANSIENT);
+}
+
+/* A compilation with no compilation flag and no album artist, its files kept
+ * in a folder per artist (as Swinsian and iTunes leave them): each song's album
+ * artist was its own artist, so one album per artist. Songs whose album artist
+ * is none, or their own artist (or already Various Artists), on albums of the
+ * same title, are one compilation when they're by two artists at least (as
+ * the groups tell artists: "X feat. Y" is X), every
+ * one has a track number and no disc and track number comes twice, and they
+ * have one year at most: their album artist becomes "Various Artists", as the
+ * flag makes it (tags.c). Two albums of one title by different artists ("Greatest
+ * Hits", each from track 1) number their tracks over each other, and stay
+ * apart. Run before the groups are made from the songs; returns the songs
+ * changed (their search written again with the groups), or -1. */
+/* Only songs that can be part of one are looked at (with 50,000 songs, every
+ * one was 7 s on the H2): those in temp.comp_ids (the scan's songs just
+ * written, grouped or not yet) and the albums of their titles; with `dups`,
+ * once for a library from before, also those of albums whose title another
+ * album has too (a compilation split by artist: 2.8 s on the H2 for a made-up
+ * 50,000 songs with 242 such titles, in the scan's thread). */
+static int comp_merge(sqlite3 *db, int dups)
+{
+    sqlite3_exec(db, "CREATE TEMP TABLE IF NOT EXISTS comp_ids(id INTEGER PRIMARY KEY)", NULL, NULL, NULL);
+    char *sql = sqlite3_mprintf(
+        "DROP TABLE IF EXISTS temp.comp_t;"
+        "CREATE TEMP TABLE comp_t(t TEXT PRIMARY KEY COLLATE NOCASE);"
+        "%s"
+        "INSERT OR IGNORE INTO temp.comp_t SELECT album FROM tracks WHERE id IN (SELECT id FROM temp.comp_ids)"
+        " AND COALESCE(album,'')<>'';"
+        "DROP TABLE IF EXISTS temp.comp_s;"
+        "CREATE TEMP TABLE comp_s AS SELECT id, album, artistkey(artist) AS ak, album_artist AS aa,"
+        " MAX(COALESCE(disc,0),1)*100000+COALESCE(track,0) AS n, COALESCE(track,0) AS track, year FROM tracks"
+        " WHERE (album_id IN (SELECT id FROM albums WHERE title COLLATE NOCASE IN (SELECT t FROM temp.comp_t))"
+        "  OR id IN (SELECT id FROM temp.comp_ids)) AND album COLLATE NOCASE IN (SELECT t FROM temp.comp_t);"
+        "DELETE FROM temp.comp_s WHERE NOT (COALESCE(aa,'')='' OR artistkey(aa)=ak OR various(aa));",
+        dups ? "INSERT OR IGNORE INTO temp.comp_t SELECT title FROM albums WHERE COALESCE(title,'')<>''"
+               " GROUP BY title COLLATE NOCASE HAVING COUNT(*)>1;" : "");
+    int rc = sql ? sqlite3_exec(db, sql, NULL, NULL, NULL) : SQLITE_NOMEM;
+    sqlite3_free(sql);
+    if (rc == SQLITE_OK)
+        rc = sqlite3_exec(db,
+            "UPDATE tracks SET album_artist='Various Artists', search=NULL WHERE id IN"
+            " (SELECT id FROM temp.comp_s WHERE NOT various(COALESCE(aa,'')) AND album COLLATE NOCASE IN"
+            "  (SELECT album FROM temp.comp_s GROUP BY album COLLATE NOCASE"
+            "   HAVING COUNT(DISTINCT ak)>=2 AND MIN(track)>0 AND COUNT(*)=COUNT(DISTINCT n)"
+            "   AND COUNT(DISTINCT CASE WHEN year>0 THEN year END)<=1))",
+            NULL, NULL, NULL);
+    int n = rc == SQLITE_OK ? sqlite3_changes(db) : -1;
+    sqlite3_exec(db, "DROP TABLE IF EXISTS temp.comp_t; DROP TABLE IF EXISTS temp.comp_s; DELETE FROM temp.comp_ids;",
+                 NULL, NULL, NULL);
+    return n;
+}
+
 static void sql_sortkey(sqlite3_context *ctx, int argc, sqlite3_value **argv)
 {
     (void)argc;
@@ -1576,6 +1668,8 @@ typedef struct {
 } grp_t;
 
 static int g_grp_plain;
+void library_test_no_comp_merge(int on) { g_no_comp_merge = on; }
+int library_test_comp_merge(library_t *lib) { return comp_merge(lib->db, 1); }
 
 void library_test_groups_plain(int on) { g_grp_plain = on; }
 
@@ -4294,6 +4388,7 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
     if (retry_unread) fprintf(stderr, "library: reading again the files that couldn't be read\n");
     if (sig && !retry_unread && (int64_t)sig == meta_get64(lib->db, "scan_sig") && !meta_get(lib->db, "scan_pending") &&
         !library_needs_tags(lib) && !library_needs_art(lib) &&
+        (g_no_comp_merge || meta_get(lib->db, "comp_merged") == 1) &&   /* (compilations looked for once: comp_merge) */
         !get_int_col(lib, "SELECT EXISTS(SELECT 1 FROM albums WHERE art_sig=0)", 0) &&   /* (every cover's source noted) */
         get_int_col(lib, "SELECT COUNT(*) FROM playlists", 0) == plv.n) {   /* (none of the player's left without its file) */
         fprintf(stderr, "library: scan %.1f s: nothing changed (%s%d files)\n", clock_fsec() - t0, fast ? "fast walk, " : "",
@@ -4480,6 +4575,33 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
     if (sc.pend) scan_flush(&sc, &pv);         /* (stopped too: what's read is kept) */
     batch_end(&sc.b);
     direct_close(&sc);
+    /* compilations without the flag among the songs, before any group is made from
+     * them (the songs it changes noted as written, as the scan's own); grouped as
+     * they were added, those were grouped by artist: all made afterwards */
+    int comp_once = !g_no_comp_merge && meta_get(db, "comp_merged") != 1;   /* (a library from before: its albums too) */
+    if (ok && (changed || comp_once) && !lib->cancel && !g_no_comp_merge) {
+        batch_write(&sc.b);
+        int n = -1;
+        if (sc.b.open && sqlite3_exec(db, "CREATE TEMP TABLE IF NOT EXISTS comp_ids(id INTEGER PRIMARY KEY)",
+                                      NULL, NULL, NULL) == SQLITE_OK) {
+            sqlite3_stmt *ins = prep(db, "INSERT OR IGNORE INTO temp.comp_ids VALUES(?)");
+            for (size_t k = 0; ins && k < sc.wrote.cap * 8; k++) {
+                if (!idset_has(&sc.wrote, (int64_t)k)) continue;
+                sqlite3_reset(ins);
+                sqlite3_bind_int64(ins, 1, (int64_t)k);
+                sqlite3_step(ins);
+            }
+            sqlite3_finalize(ins);
+            n = comp_merge(db, comp_once);
+            if (n >= 0 && comp_once) meta_set(db, "comp_merged", 1);
+        }
+        batch_end(&sc.b);
+        if (n > 0) {
+            fprintf(stderr, "library: %d songs of compilations without the flag: one album each\n", n);
+            if (sc.direct == 1) sc.direct = -1;
+            changed += n;                      /* (their groups follow, as the scan's own songs') */
+        }
+    }
     if (sc.d_free) {                           /* the names freed as their songs came in: those entries out of the list */
         int w = 0;
         for (int i = 0; i < pv.n; i++)
@@ -4719,6 +4841,14 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
 int library_scan_unfinished(library_t *lib)
 {
     return meta_get(lib->db, "scan_pending") > 0;
+}
+
+int library_comps_pending(library_t *lib)
+{
+    /* (a library from before them that no scan has seen since: that scan reads again the
+     * songs marked for the flag and looks for compilations without it, then notes it done;
+     * one stopped part way is finished as any: library_scan_unfinished) */
+    return !g_no_comp_merge && meta_get(lib->db, "comp_merged") != 1;
 }
 
 int library_scan_changes(const library_t *lib) { return lib->scan_changes; }

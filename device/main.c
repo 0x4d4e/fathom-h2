@@ -1059,6 +1059,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "library: finishing a scan that was cut short\n");
         scan_start();
     }
+    /* compilations, after an update: a song's flag to read, or albums split by artist to join, once */
+    else if (have > 0 && !force_scan && library_comps_pending(lib)) {
+        fprintf(stderr, "library: looking for compilations since the update\n");
+        scan_start();
+    }
     /* a library from before some tags (composers): read them in the background, once */
     else if (have > 0 && !force_scan && library_needs_tags(lib)) {
         fprintf(stderr, "library: reading tags added since the last scan\n");

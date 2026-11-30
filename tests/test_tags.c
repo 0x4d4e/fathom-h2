@@ -268,6 +268,37 @@ int main(void)
     CHECK(tags_picture(path, &data, &len) == 0 && len == 22 && data && !memcmp(data, "\xFF\xD8\xFF\xE0", 4));
     free(data);
 
+    /* The compilation flag (iTunes' TCMP; v2.2's TCP): with no album artist,
+     * or the song's own artist there, the album artist is "Various Artists";
+     * another album artist stays; "0" isn't the flag */
+    static const struct { int v; const char *flag, *aa, *want; } CMP[] = {
+        {3, "1", NULL, "Various Artists"}, {2, "1", NULL, "Various Artists"}, {4, "1", "Comp Artist", "Various Artists"},
+        {3, "1", "DJ Mixer", "DJ Mixer"}, {3, "0", NULL, ""},
+    };
+    for (size_t i = 0; i < sizeof CMP / sizeof *CMP; i++) {
+        int v = CMP[i].v;
+        fr.n = 0;
+        text(&fr, v, v == 2 ? "TT2" : "TIT2", "Comp Song");
+        text(&fr, v, v == 2 ? "TP1" : "TPE1", "Comp Artist");
+        text(&fr, v, v == 2 ? "TAL" : "TALB", "Comp Album");
+        if (CMP[i].aa) text(&fr, v, v == 2 ? "TP2" : "TPE2", CMP[i].aa);
+        text(&fr, v, v == 2 ? "TCP" : "TCMP", CMP[i].flag);
+        snprintf(path, sizeof path, "%s/comp%zu.mp3", dir, i);
+        write_mp3(path, v, 0, NULL, &fr, NULL);
+        CHECK(tags_read(path, &t) == 0);
+        CHECK(t.compilation == (CMP[i].flag[0] == '1'));
+        CHECK_STR(t.album_artist, CMP[i].want);
+        CHECK_STR(t.artist, "Comp Artist");
+    }
+    /* ...and as a TXXX COMPILATION (some taggers') */
+    fr.n = 0;
+    text(&fr, 3, "TPE1", "Comp Artist");
+    frame(&fr, 3, "TXXX", 0, "COMPILATION\0" "1", 13);
+    snprintf(path, sizeof path, "%s/compx.mp3", dir);
+    write_mp3(path, 3, 0, NULL, &fr, NULL);
+    CHECK(tags_read(path, &t) == 0 && t.compilation);
+    CHECK_STR(t.album_artist, "Various Artists");
+
     /* ID3v2.3 with an extended header (6 bytes, its size not counting itself):
      * read as a frame, it ended the tag */
     fr.n = 0;

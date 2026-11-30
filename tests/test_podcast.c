@@ -113,6 +113,25 @@ static void opml_search_chapters(void)
         CHECKF(!strcmp(s[0].image, "https://is1.example/600x600bb.jpg"), "search 1's picture [%s]", s[0].image);
         CHECKF(!strcmp(s[1].image, "https://is2.example/100x100bb.jpg"), "search 2's picture [%s]", s[1].image);
     }
+    /* what was typed, each word in the title ("encry": the owner's report), not the author */
+    if (n == 2) {
+        pod_show_t f[2];
+        memcpy(f, s, sizeof f);
+        CHECKF(pod_search_filter("radio", f, 2) == 1 && !strcmp(f[0].title, "Radiolab"), "a word");
+        memcpy(f, s, sizeof f);
+        CHECKF(pod_search_filter("RADIO", f, 2) == 1, "any case");
+        memcpy(f, s, sizeof f);
+        CHECKF(pod_search_filter("wnyc", f, 2) == 0, "the author's words: not searched");
+        memcpy(f, s, sizeof f);
+        CHECKF(pod_search_filter("cafe ta", f, 2) == 1 && f[0].episodes == 12, "Latin accents folded");
+        memcpy(f, s, sizeof f);
+        CHECKF(pod_search_filter("encry", f, 2) == 0, "unrelated answers: none kept");
+        memcpy(f, s, sizeof f);
+        CHECKF(pod_search_filter("radio lab", f, 2) == 1 && !strcmp(f[0].title, "Radiolab"), "split differently");
+        memcpy(f, s, sizeof f);
+        CHECKF(pod_search_filter("\xe6\x97\xa5\xe6\x9c\xac", f, 2) == 2 && pod_search_filter("", f, 2) == 2,
+               "nothing to fold by (Japanese alone, nothing): all kept");
+    }
     CHECKF(pod_parse_search("{}", 2, s, 8) == -1, "not an answer");
     static const char odd[] = "{\"results\":[{\"feedUrl\":\"https://a.example/f\",\"artworkUrl600\":\"\","
                               "\"artworkUrl100\":\"https://a.example/100.jpg\"},"

@@ -383,7 +383,7 @@ int main(void)
     podsync_search("radiolab");
     podsync_search("radio lab");     /* replaces it */
     settle();
-    CHECKF(podsync_search_result(found, 25, &nf) == 1 && nf == 2 && !strcmp(found[0].title, "Radiolab"), "found: %d", nf);
+    CHECKF(podsync_search_result(found, 25, &nf) == 1 && nf == 1 && !strcmp(found[0].title, "Radiolab"), "found: %d", nf);   /* (not Café Talk: what was typed isn't in it) */
 
     /* a feed that fails: said so */
     pod_show_t b = {0};
@@ -676,7 +676,7 @@ int main(void)
                 for (int i = 0; i < ns; i++) feeds += in_log(all[i].url);
                 CHECKF(feeds == ns && fetches >= ns + 1, "the round carried on: every show read (%d of %d)", feeds, ns);
             }
-            CHECKF(podsync_search_result(found1, 4, &nf1) == 1 && nf1 == 2, "the search answered (%d)", nf1);
+            CHECKF(podsync_search_result(found1, 4, &nf1) == 1 && nf1 == 1, "the search answered (%d)", nf1);
             CHECKF(pod_downloaded(dir, sid, &ae[0]), "the episode downloaded");
             pod_delete_download(dir, sid, &ae[0]);
         }

@@ -1,0 +1,92 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] power: axp2101: charge at 700 mA
+
+A user's report: charging seemed slower than with the stock firmware. The
+charge current register (0x62) read 4, 100 mA: the bootloader (Rockbox's)
+sets 700 mA, then drops it to 100 mA when it sees USB power, its USB
+charging being off, and nothing raised it again. A switched-off H2 plugged
+in charged at 100 mA, an empty battery in well over 12 hours.
+
+At probe the driver now sets 700 mA, Rockbox's setting on this player (the
+stock firmware asks for 780 mA; the next step down). The input current
+limit (0x16, 500 mA) is left as it is. The regmap allows this one register
+besides the power-off bit's.
+---
+--- a/drivers/power/supply/axp2101_battery.c
++++ b/drivers/power/supply/axp2101_battery.c
+@@ -1,10 +1,11 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ /*
+- * X-Powers AXP2101 battery and charger status, READ-ONLY.
++ * X-Powers AXP2101 battery and charger status (it sets the charge current only).
+  *
+  * Reports battery voltage, the PMIC's own fuel-gauge percentage, charging
+- * state and USB (VBUS) presence. It never writes to the PMIC: the power rails
+- * stay exactly as the bootloader configured them. Register map from the
++ * state and USB (VBUS) presence. It writes two things only: the charge
++ * current, once at probe, and the power-off bit; the power rails stay exactly
++ * as the bootloader configured them. Register map from the
+  * AXP2101 datasheet as used by Rockbox's X1000 port.
+  */
+ 
+@@ -28,6 +29,9 @@
+ #define AXP2101_PWRON_STATUS	0x20	/* why it powered on: bit 0 key, 2 VBUS, 3/4 battery */
+ #define AXP2101_PWROFF_STATUS	0x21	/* why it last powered off */
+ #define AXP2101_POWER_OFF	BIT(0)
++#define AXP2101_ICC		0x62	/* constant charge current, bits 4:0 */
++#define AXP2101_ICC_MASK	0x1f
++#define AXP2101_ICC_700MA	13	/* 4..8: 100..200 mA in 25s, 9..16: 300..1000 mA in 100s */
+ 
+ #define AXP2101_ID		0x4a
+ #define AXP2101_ADC_VBAT	BIT(0)
+@@ -41,12 +45,14 @@
+ 	.reg_bits = 8,
+ 	.val_bits = 8,
+ 	.max_register = 0xff,
+-	/* The only writeable register is the one holding the power-off bit */
++	/* The only writeable registers: the power-off bit's and the charge current */
+ 	.writeable_reg = NULL,
+ 	.wr_table = &(const struct regmap_access_table){
+-		.yes_ranges = &(const struct regmap_range)regmap_reg_range(AXP2101_PMU_COMMON,
+-									   AXP2101_PMU_COMMON),
+-		.n_yes_ranges = 1,
++		.yes_ranges = (const struct regmap_range[]){
++			regmap_reg_range(AXP2101_PMU_COMMON, AXP2101_PMU_COMMON),
++			regmap_reg_range(AXP2101_ICC, AXP2101_ICC),
++		},
++		.n_yes_ranges = 2,
+ 	},
+ 	.cache_type = REGCACHE_NONE,
+ };
+@@ -261,6 +267,22 @@
+ 			dev_warn(dev, "no power_on_reason attribute\n");
+ 		if (device_create_file(dev, &dev_attr_registers))
+ 			dev_warn(dev, "no registers attribute\n");
++	}
++
++	/*
++	 * The charge current: 700 mA, Rockbox's setting on this player (the
++	 * stock firmware asks for 780 mA, 700 mA being the step below). The
++	 * bootloader sets 700 mA too, then drops it to 100 mA when it finds USB
++	 * power (its USB charging is off), and nothing raised it again: a
++	 * switched-off H2 plugged in charged at 100 mA. The input current limit
++	 * (reg 0x16, 500 mA) stays as it is: safe on any computer's USB port.
++	 */
++	{
++		unsigned int icc = 0;
++
++		regmap_read(b->regmap, AXP2101_ICC, &icc);
++		ret = regmap_update_bits(b->regmap, AXP2101_ICC, AXP2101_ICC_MASK, AXP2101_ICC_700MA);
++		dev_info(dev, "charge current 700 mA (reg 0x62 was %#x)%s\n", icc, ret ? ": not set" : "");
+ 	}
+ 
+ 	cfg.drv_data = b;
+@@ -275,7 +297,7 @@
+ 						    axp2101_power_off, b);
+ 	if (ret)
+ 		dev_warn(dev, "no power-off handler: %d\n", ret);
+-	dev_info(dev, "AXP2101 found (battery monitor; writes only the power-off bit)\n");
++	dev_info(dev, "AXP2101 found (battery monitor; writes the charge current and the power-off bit)\n");
+ 	return 0;
+ }
+ 

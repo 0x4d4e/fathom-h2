@@ -44,8 +44,8 @@ starts again with your new music when the card is back. Over Wi-Fi, the network 
 
 Home → **Search**: turn the wheel to a letter and press Play to type it (Back takes one
 away; Prev and Next move the cursor back into what you've typed, to put a letter right
-without deleting the rest); the results change as you type, and **Results** on the wheel (or Play twice quickly) takes
-you down to them. From then on the wheel moves through the list, the row with what you
+without deleting the rest); the results change as you type, and Menu (or **Results** at the end of the wheel's letters)
+takes you down to them. From then on the wheel moves through the list, the row with what you
 typed included: Back takes you up to that row, where Play types again and Back once more
 leaves Search. Artists, albums and songs come in one list, each with its icon, the
 names closest to what you typed first: the name itself, then names that start with it,
@@ -219,8 +219,8 @@ next to the AirPods → Connect to This iPhone → When Last Connected to This i
 Settings → Wi-Fi, turn it on, choose your network and type its password with the wheel:
 Play adds the letter shown, Menu switches between lower case, capitals, digits and
 symbols, Back deletes, Prev and Next move the cursor, and **Join** at the end of the
-letters (or Play twice quickly) joins. For a doubled letter, leave a moment between the
-two presses. Saved networks are
+letters (one turn back from a) joins. Play always types a letter, so a doubled letter can
+be typed as quickly as you like. Saved networks are
 joined by themselves next time; Menu on one forgets it. If you use something that needs
 Wi-Fi while it's off, the H2 offers to turn it on.
 
@@ -290,7 +290,8 @@ the address of the station's website, and Fathom finds the icon there.
 ## Podcasts
 
 Home → **Podcasts**. To add shows: **Find podcasts** and type a name with the wheel (it
-searches Apple's podcast directory), then Play on a show to add it. Or bring your shows
+searches Apple's podcast directory a second after your last letter; Menu goes down to the
+shows found), then Play on a show to add it. Or bring your shows
 from another podcast app: export them as an OPML file, put it at the top of the card, in
 `Music` or in `fathom/podcasts`, and choose **Import NAME.opml** at the bottom of the list.
 Shows are kept in `fathom/podcasts/shows.txt`, one `Title = feed address` per line, which

@@ -49,7 +49,7 @@ struct library {
  * 8: an artist's songs found from an index (the groups rebuilt only where
  * songs changed). 9: the search keys (name|artist|album, where it was all
  * their words in a row) and the index a search reads the songs' from. */
-#define LIB_SCHEMA_V 9
+#define LIB_SCHEMA_V 10
 #define LIB_STR_(x) #x
 #define LIB_STR(x) LIB_STR_(x)
 

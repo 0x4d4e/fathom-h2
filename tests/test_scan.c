@@ -112,7 +112,7 @@ static void test_open_and_levelling(const char *dir)
     library_t *lib = library_open(db, art);
     CHECK(lib && library_scan(lib, music, NULL, NULL) == 5);
     library_close(lib);
-    CHECK(t_db_int(db, "PRAGMA user_version") == 9);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 10);
 
     /* a column an upgrade would fill, emptied: an open of an up-to-date
      * library leaves it (it doesn't look) */
@@ -138,7 +138,7 @@ static void test_open_and_levelling(const char *dir)
     CHECK(up_calls > 10 && up_last_done == up_last_total && up_calls == up_last_total);
     CHECK(library_upgrade_needed(db) == 0);
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE sort IS NULL") == 0);
-    CHECK(t_db_int(db, "PRAGMA user_version") == 9);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 10);
     library_close(lib);
     /* ...and one from 0.16.0 (8: the search text every word in a row, no index
      * of it) gets its search keys (name|artist|album) and their index, and

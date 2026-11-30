@@ -1468,6 +1468,187 @@ static void ty_pill(void)
     ui_set_hooks(&g_hooks);
 }
 
+/* Typing is finished with <Menu> or the wheel's end, never by <Play>: a
+ * doubled letter typed quickly is two letters. (Twice <Play> quickly joined
+ * the network, after taking out the letter the first press typed: the "ss"
+ * of a password typed quickly lost an s, and the rest was sent.) */
+static char g_tp_pass[80];
+static int g_tp_joins, g_tp_unready;
+static int tp_state(char *busy, size_t cap, ui_wifi_status_t *st)
+{
+    if (cap) busy[0] = '\0';
+    if (st) *st = (ui_wifi_status_t){.state = UI_WIFI_ON};
+    return 1;
+}
+static int tp_networks(ui_wifi_net_t *out, int max)
+{
+    if (max < 1) return 0;
+    out[0] = (ui_wifi_net_t){.ssid = "Home", .dbm = -50, .secured = 1};
+    return 1;
+}
+static void tp_do(int what, const char *ssid, const char *password)
+{
+    (void)ssid;
+    if (what != UI_WIFI_CONNECT) return;
+    g_tp_joins++;
+    snprintf(g_tp_pass, sizeof g_tp_pass, "%s", password ? password : "");
+}
+static int tp_ready(char *why, size_t cap)
+{
+    if (!g_tp_unready) return 0;
+    snprintf(why, cap, "Wi-Fi is off");
+    return -1;
+}
+static void ty_password(void)
+{
+    ui_hooks_t hooks = g_hooks;
+    hooks.wifi_state = tp_state;
+    hooks.wifi_networks = tp_networks;
+    hooks.wifi_do = tp_do;
+    ui_set_hooks(&hooks);
+    ui_show("wifi");
+    ui_wifi_changed();
+    advance(400);
+    int depth = ui_list_state(NULL, NULL, NULL);
+    for (int i = 0; i < 3; i++) ui_key(UI_KEY_DOWN);   /* the network (after On, its link, Search) */
+    ui_key(UI_KEY_OK);
+    advance(400);
+    TY(ui_list_state(NULL, NULL, NULL) == depth + 1 && ui_test_typing() && ty_is("", 0));
+    ui_key(UI_KEY_OK);                            /* a, */
+    advance(100);
+    ui_key(UI_KEY_OK);                            /* and a again quickly: both typed, nothing joined */
+    TY(ty_is("aa", 2) && g_tp_joins == 0);
+    ui_key(UI_KEY_MENU);                          /* <Menu>: the capitals (not Join) */
+    ui_key(UI_KEY_OK);
+    ui_key(UI_KEY_MENU);                          /* the digits */
+    ui_key(UI_KEY_OK);
+    advance(100);
+    ui_key(UI_KEY_OK);
+    TY(ty_is("aaA00", 5) && g_tp_joins == 0);
+    ui_key(UI_KEY_MENU);
+    ui_key(UI_KEY_MENU);                          /* (symbols, then a again) */
+    ui_key(UI_KEY_UP);                            /* before a: Join */
+    ui_key(UI_KEY_OK);                            /* too short: said, and nothing taken out */
+    TY(ty_is("aaA00", 5) && g_tp_joins == 0 && ui_test_toast() && strstr(ui_test_toast(), "8 characters"));
+    ui_key(UI_KEY_DOWN);                          /* a */
+    for (int i = 0; i < 3; i++) {
+        ui_key(UI_KEY_OK);
+        advance(50);
+    }
+    TY(ty_is("aaA00aaa", 8));
+    ui_key(UI_KEY_UP);
+    ui_key(UI_KEY_OK);                            /* Join: exactly what was typed */
+    advance(400);
+    TY(g_tp_joins == 1 && !strcmp(g_tp_pass, "aaA00aaa") && ui_list_state(NULL, NULL, NULL) == depth);
+    ui_set_hooks(&g_hooks);
+}
+
+/* Find stations and Find podcasts search by themselves a second after the
+ * last letter (Wi-Fi connected: never asked for between two letters), the
+ * selection staying on the typing; <Menu> goes to what was found. */
+static volatile int g_tf_asks;
+static long tf_dir_fetch(const char *url, char *buf, size_t cap, const volatile int *abort)
+{
+    (void)abort;
+    if (!strstr(url, "/stations/")) return strstr(url, "/json/url/") ? 0 : -1;
+    g_tf_asks++;
+    return snprintf(buf, cap, "[{\"name\":\"Radio A\",\"url\":\"http://127.0.0.1:9/a\",\"codec\":\"MP3\"},"
+                              "{\"name\":\"Radio B\",\"url\":\"http://127.0.0.1:9/b\",\"codec\":\"MP3\"}]");
+}
+static long tf_pod_fetch(const char *url, char *buf, size_t cap, const volatile int *abort)
+{
+    (void)abort;
+    if (!strstr(url, "itunes.apple.com")) return -1;
+    g_tf_asks++;
+    /* shows named after what was typed (what doesn't match it is left out of a search's answer) */
+    const char *t = strstr(url, "term=");
+    char term[64] = "";
+    if (t) snprintf(term, sizeof term, "%.*s", (int)strcspn(t + 5, "&+%"), t + 5);
+    return snprintf(buf, cap, "{\"resultCount\":2,\"results\":["
+                              "{\"collectionName\":\"%s Show A\",\"artistName\":\"X\",\"feedUrl\":\"https://example.com/a.rss\"},"
+                              "{\"collectionName\":\"Show B %s\",\"artistName\":\"Y\",\"feedUrl\":\"https://example.com/b.rss\"}]}",
+                    term, term);
+}
+static void tf_wait(int rows)
+{
+    int n = 0;
+    for (int i = 0; i < 300 && (ui_list_state(NULL, &n, NULL), n) != rows; i++) {
+        ui_tick();
+        usleep(10 * 1000);
+    }
+}
+/* to_end: turns of the wheel back from its letter to the wheel's end (Search) */
+static void ty_find_one(int to_end)
+{
+    int sel = -1, n = 0, depth = ui_list_state(NULL, NULL, NULL);
+    g_tf_asks = 0;
+    TY(ui_test_typing() && ty_is("", 0));
+    ui_key(UI_KEY_MENU);                          /* nothing typed: said so, nothing asked */
+    advance(100);
+    TY(g_tf_asks == 0 && ui_test_toast() && strstr(ui_test_toast(), "Type a name"));
+    ui_key(UI_KEY_DOWN);                          /* (the wheel from where it was: a letter) */
+    ui_key(UI_KEY_OK);
+    advance(100);
+    ui_key(UI_KEY_OK);                            /* two letters, quickly: typed, no search yet */
+    advance(600);
+    ui_tick();
+    ui_list_state(&sel, &n, NULL);
+    TY(strlen(ui_test_entry(NULL)) == 2 && g_tf_asks == 0 && n == 1 && sel == 0);
+    advance(500);                                 /* a second after the last letter: asked */
+    tf_wait(3);
+    ui_list_state(&sel, &n, NULL);
+    TY(g_tf_asks == 1 && n == 3 && sel == 0 && ui_test_typing());   /* the typing stays where it is */
+    ui_key(UI_KEY_MENU);                          /* <Menu>: to what was found, not asked again */
+    advance(100);
+    ui_list_state(&sel, &n, NULL);
+    TY(g_tf_asks == 1 && sel == 1 && !ui_test_typing());
+    ui_key(UI_KEY_BACK);                          /* up to the typing, */
+    ui_key(UI_KEY_OK);                            /* typing again */
+    ui_key(UI_KEY_BACK);
+    ui_key(UI_KEY_BACK);                          /* nothing typed: what was found goes */
+    advance(1200);
+    ui_tick();
+    ui_list_state(&sel, &n, NULL);
+    TY(ty_is("", 0) && n == 1 && sel == 0 && g_tf_asks == 1);
+    g_tp_unready = 1;                             /* Wi-Fi not connected: nothing asked by itself, */
+    ui_key(UI_KEY_OK);
+    advance(1200);
+    ui_tick();
+    TY(g_tf_asks == 1 && ui_list_state(NULL, NULL, NULL) == depth && ui_test_typing());
+    g_tp_unready = 0;
+    for (int i = 0; i < to_end; i++) ui_key(UI_KEY_UP);   /* the wheel's end: Search, asked for */
+    ui_key(UI_KEY_OK);
+    tf_wait(3);
+    advance(100);
+    ui_list_state(&sel, &n, NULL);
+    TY(g_tf_asks == 2 && n == 3 && sel == 1 && !ui_test_typing());   /* its answer selected */
+    ui_key(UI_KEY_BACK);
+    ui_key(UI_KEY_BACK);                          /* out */
+    advance(400);
+}
+static void ty_find(void)
+{
+    ui_hooks_t hooks = g_hooks;
+    hooks.radio_ready = tp_ready;
+    ui_set_hooks(&hooks);
+    rdir_set_fetch(tf_dir_fetch);
+    ui_show("rdirsearch");                        /* Radio > Find stations > Search by name ("fip", found) */
+    advance(400);
+    for (int i = 0; i < 3; i++) ui_key(UI_KEY_BACK);
+    ui_tick();
+    ty_find_one(1);                               /* (the wheel was on Search: now on a) */
+    podsync_set_fetch(tf_pod_fetch);
+    mkdir("pods", 0755);
+    podsync_start("pods");
+    ui_show("podcasts");                          /* Podcasts > Find podcasts */
+    advance(400);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    ty_find_one(2);                               /* (the wheel starts on a: now on b) */
+    podsync_stop();
+    ui_set_hooks(&g_hooks);
+}
+
 static int type_check(theme_t *themes, const ui_fonts_t *fonts)
 {
     lv_tick_set_cb(fake_tick);
@@ -1501,7 +1682,10 @@ static int type_check(theme_t *themes, const ui_fonts_t *fonts)
     ui_key(UI_KEY_OK);
     TY(ty_is("cabd", 1));
     advance(100);
-    ui_key(UI_KEY_OK);                            /* twice fast: that letter back out (and Results) */
+    ui_key(UI_KEY_OK);                            /* twice fast: the letter twice (a doubled letter), not Results */
+    TY(ty_is("ccabd", 2) && ui_test_typing());
+    ui_key(UI_KEY_BACK);
+    ui_key(UI_KEY_BACK);
     TY(ty_is("abd", 0));
     advance(600);
     for (int i = 0; i < 5; i++) ui_key(UI_KEY_NEXT);   /* (no further than the end) */
@@ -1514,7 +1698,7 @@ static int type_check(theme_t *themes, const ui_fonts_t *fonts)
     advance(400);
     TY(ui_list_state(NULL, NULL, NULL) < depth);
 
-    /* With results: twice <Play> goes to them and the typing is left (no
+    /* With results: <Menu> goes to them and the typing is left (no
      * cursor, the wheel moves through the list, the typing row one of its
      * rows); <Play> on that row types again; <Back> goes up to it, then out. */
     TY(ty_songs() == 0);
@@ -1531,9 +1715,7 @@ static int type_check(theme_t *themes, const ui_fonts_t *fonts)
     ui_list_state(&sel, NULL, NULL);
     TY(sel == 0 && ui_test_typing());
     advance(600);
-    ui_key(UI_KEY_OK);
-    advance(100);
-    ui_key(UI_KEY_OK);                            /* twice fast: the letter back out, and the results */
+    ui_key(UI_KEY_MENU);                          /* <Menu>: the results, nothing typed */
     ui_list_state(&sel, NULL, NULL);
     TY(ty_is("e", 1) && sel == 1 && !ui_test_typing());
     advance(600);
@@ -1557,8 +1739,7 @@ static int type_check(theme_t *themes, const ui_fonts_t *fonts)
     advance(600);
     ui_key(UI_KEY_BACK);
     TY(ty_is("e", 1));
-    ui_key(UI_KEY_OK);
-    advance(100);
+    for (int i = 0; i < 6; i++) ui_key(UI_KEY_UP);   /* f back to the wheel's end: Results */
     ui_key(UI_KEY_OK);                            /* to the results again */
     ui_key(UI_KEY_DOWN);
     ui_list_state(&sel, NULL, NULL);
@@ -1570,9 +1751,7 @@ static int type_check(theme_t *themes, const ui_fonts_t *fonts)
     ui_key(UI_KEY_OK);                            /* <Play> there: the letters */
     TY(ui_test_typing() && ty_is("e", 1));
     advance(600);
-    ui_key(UI_KEY_OK);
-    advance(100);
-    ui_key(UI_KEY_OK);                            /* the results once more */
+    ui_key(UI_KEY_MENU);                          /* the results once more */
     advance(600);
     depth = ui_list_state(&sel, NULL, NULL);
     TY(sel == 1);
@@ -1583,6 +1762,8 @@ static int type_check(theme_t *themes, const ui_fonts_t *fonts)
     TY(ui_list_state(NULL, NULL, NULL) < depth);
     ty_utf8();
     ty_pill();
+    ty_password();
+    ty_find();
     if (!g_ty_bad) printf("type-test: all checks passed\n");
     return g_ty_bad != 0;
 }
@@ -2109,6 +2290,41 @@ static int uc_open(const char *text)
     ui_key(UI_KEY_OK);
     advance(400);
     return 0;
+}
+
+/* The time zone asked once (none set): the clock's screen on its zone, Play keeps it; not again */
+static void uc_ask_time_zone(void)
+{
+    char was[64];
+    snprintf(was, sizeof was, "%s", settings_get("clock.tz", ""));
+    settings_set("clock.tz", "");
+    settings_set_int("clock.tz_asked", 0);
+    ui_show("home");
+    advance(300);
+    ui_ask_time_zone();
+    ui_tick_1s();
+    advance(300);
+    int open = settings_get_int("clock.tz_asked", 0) == 1;
+    ui_key(UI_KEY_DOWN);                          /* (the wheel: the zone) */
+    advance(100);
+    ui_key(UI_KEY_OK);                            /* kept, and done */
+    advance(300);
+    const char *z = settings_get("clock.tz", "");
+    int kept = z[0] && strcmp(z, "UTC");
+    ui_ask_time_zone();                           /* asked already: nothing */
+    settings_set("clock.tz", "");
+    ui_ask_time_zone();
+    ui_tick_1s();
+    advance(300);
+    ui_key(UI_KEY_BACK);                          /* (if it opened anyway: shut) */
+    advance(200);
+    int once = settings_get_int("clock.tz_asked", 0) == 1;
+    UC(open && kept && once);
+    if (!(open && kept && once)) printf("time zone ask: open %d, kept %d (%s), once %d\n", open, kept, z, once);
+    settings_set("clock.tz", was);
+    settings_set_int("clock.tz_asked", 0);
+    ui_show("home");
+    advance(300);
 }
 
 /* U3: a Wi-Fi password typed from quick settings, opened over Search, leaves
@@ -2790,6 +3006,9 @@ static void uc_packs_told(void)
     UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs"));
     UC(settings_get_int("packs.told", 0) == 1);
     advance(7000);
+    UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs"));   /* held: there until <Back> */
+    ui_key(UI_KEY_BACK);
+    advance(100);
     UC(ui_test_toast() == NULL);
     lv_label_set_text(lab, "\xE3\x81\x84");      /* another, later: not said again */
     advance(100);
@@ -2811,6 +3030,9 @@ static void uc_packs_told(void)
     advance(100);
     UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs") && settings_get_int("packs.told", 0) == 1);
     advance(7000);
+    UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs"));   /* held: there until <Back> */
+    ui_key(UI_KEY_BACK);
+    advance(100);
     /* ...and counted with names that do: Home offers, the toast keeps quiet */
     settings_set_int("packs.told", 0);
     ui_packs_counted(0);
@@ -2838,6 +3060,9 @@ static void uc_packs_told(void)
     advance(100);
     UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs"));
     advance(7000);
+    UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs"));   /* held: there until <Back> */
+    ui_key(UI_KEY_BACK);
+    advance(100);
     ui_packs_counted(1);
 
     /* A pack has just come. The last picture before it was read had boxes in
@@ -2867,6 +3092,9 @@ static void uc_packs_told(void)
     advance(100);
     UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs") && settings_get_int("packs.told", 0) == 1);
     advance(7000);
+    UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs"));   /* held: there until <Back> */
+    ui_key(UI_KEY_BACK);
+    advance(100);
     settings_set_int("packs.told", 0);            /* with every pack there: nothing to offer */
     sim_packs_all(UI_PACK_THERE);
     lv_label_set_text(lab, "\xE3\x81\x86");
@@ -3215,6 +3443,8 @@ static void uc_packs_before_init(const ui_fonts_t *ff)
     advance(100);
     UC(ui_test_toast() && strstr(ui_test_toast(), "Language packs"));
     advance(7000);
+    ui_key(UI_KEY_BACK);                          /* (held until <Back>) */
+    advance(100);
     lv_obj_delete(lab);
     settings_set_int("packs.told", 0);
     ui_packs_wanted(1);
@@ -3388,6 +3618,77 @@ static void uc_lyrics(void)
     advance(400);
 }
 
+/* The library's lists go round (display.wrap, on by default): in Albums (as Home opens it), a
+ * slow click past the last row goes to the first and back past the first to the last; a fast
+ * spin stops at the end, and a slow click after it goes round. Home doesn't, nor an album's
+ * songs; with the setting off, Albums doesn't either. */
+static int uc_sel(void)
+{
+    int sel = -1;
+    ui_list_state(&sel, NULL, NULL);
+    return sel;
+}
+
+static void uc_wrap(void)
+{
+    int n = 0;
+    ui_show("home");
+    advance(400);
+    uc_row(0);
+    advance(300);
+    ui_key(UI_KEY_UP);                            /* Home: held at its first row */
+    advance(300);
+    int home = uc_sel();
+    UC(home == 0);
+    ui_show("albums");
+    advance(400);
+    uc_row(0);
+    UC(ui_list_state(NULL, &n, NULL) && n > 3);
+    advance(300);
+    ui_key(UI_KEY_UP);                            /* back past the first: the last */
+    advance(300);
+    int up = uc_sel();
+    UC(up == n - 1);
+    ui_key(UI_KEY_DOWN);                          /* on past the last: the first */
+    advance(300);
+    int down = uc_sel();
+    UC(down == 0);
+    for (int i = 0; i < n + 60; i++) {            /* a fast spin, longer than the list: it stops at the end */
+        ui_key(UI_KEY_DOWN);
+        advance(20);
+    }
+    int spun = uc_sel();
+    UC(spun == n - 1);
+    advance(1000);                                /* (the letter gone) */
+    ui_key(UI_KEY_DOWN);                          /* ...and a slow click after it goes round */
+    advance(300);
+    int after = uc_sel();
+    UC(after == 0);
+    ui_key(UI_KEY_OK);                            /* an album's songs: held at their ends */
+    advance(600);
+    uc_row(0);
+    advance(300);
+    ui_key(UI_KEY_UP);
+    advance(300);
+    int songs = uc_sel();
+    UC(songs == 0);
+    ui_key(UI_KEY_BACK);
+    advance(600);
+    settings_set_int("display.wrap", 0);          /* off: Albums' ends hold too */
+    uc_row(0);
+    advance(300);
+    ui_key(UI_KEY_UP);
+    advance(300);
+    int held = uc_sel();
+    UC(held == 0);
+    settings_set_int("display.wrap", UI_WRAP_DEFAULT);
+    if (home != 0 || up != n - 1 || down != 0 || spun != n - 1 || after != 0 || songs != 0 || held != 0)
+        printf("wrap: Home %d; Albums (%d) up from the first %d, down from the last %d, spun %d, then %d; "
+               "an album's songs %d; off %d\n", home, n, up, down, spun, after, songs, held);
+    ui_show("home");
+    advance(300);
+}
+
 static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
 {
     lv_tick_set_cb(fake_tick);
@@ -3411,6 +3712,7 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_queue_menu();
     uc_piles();
     uc_typing_kept();
+    uc_ask_time_zone();
     uc_net_follow();
     uc_delete_armed();
     uc_help_again();
@@ -3434,6 +3736,7 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_packs_offer();
     uc_lyrics();
     uc_plain_square();
+    uc_wrap();
     player_pause(g_player, 1);
     printf("ui-checks: %s\n", g_uc_bad ? "FAILED" : "ok");
     return g_uc_bad ? 1 : 0;

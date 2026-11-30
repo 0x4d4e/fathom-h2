@@ -1,0 +1,255 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] mmc: jz4740: a transfer without a DMA descriptor no longer hangs the card
+
+Seen on the H2 (2026-11-29), 4.6 s into a start, as the Wi-Fi firmware
+loaded: "jz4740-mmc 13450000.mmc: Failed to allocate DMA RX descriptor",
+then every access to the SD card hung for good (tasks in D state, the
+player frozen) until the H2 restarted.
+
+The DMA engine allocates a transfer's descriptor with GFP_NOWAIT, which
+fails when free memory is below the min watermark, as it can be in the
+first seconds after boot with 24 MiB. The descriptor was prepared once the
+command's response had come; on a failure the IRQ worker took the error
+for a PIO timeout and left the request waiting, with no IRQ enabled and no
+timer armed, so nothing ever completed it.
+
+The data is now mapped and its descriptor prepared before the command is
+sent. With no descriptor, a work item asks again every 10 ms for about a
+second while reclaim frees memory and sends the command once it has one;
+still none, the request fails before anything reached the card, and the
+block layer retries it. (Failing it after the command, mid-transfer, left
+the card to a 90 s recovery in a test.) A descriptor prepared for a request
+whose command then fails is given back when the request ends. A testing
+knob, /sys/module/jz4740_mmc/parameters/dma_fail_test, makes the next N
+allocations on mmc0 (the SD card) act as if they failed.
+
+Upstream-Status: Pending
+---
+--- a/drivers/mmc/host/jz4740_mmc.c
++++ b/drivers/mmc/host/jz4740_mmc.c
+@@ -24,6 +24,7 @@
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/scatterlist.h>
++#include <linux/workqueue.h>
+ 
+ #include <asm/cacheflush.h>
+ 
+@@ -111,6 +112,22 @@
+ 
+ #define JZ_MMC_CLK_RATE 24000000
+ #define JZ_MMC_REQ_TIMEOUT_MS 5000
++
++/*
++ * A transfer's DMA descriptor is allocated with GFP_NOWAIT; with little free
++ * memory (the first seconds after boot on a 24 MiB player) that can fail.
++ * It is prepared before the command is sent; if there is none, a work item
++ * asks again every 10 ms for about a second while reclaim frees memory, and
++ * sends the command once it has one. Still none: the request fails before
++ * anything was sent, and the block layer retries it.
++ */
++#define JZ_MMC_DMA_PREP_TRIES	100
++#define JZ_MMC_DMA_PREP_WAIT_MS	10
++
++/* Testing: the next this many descriptor allocations on mmc0 (the SD card) act as if they failed */
++static int dma_fail_test;
++module_param(dma_fail_test, int, 0644);
++MODULE_PARM_DESC(dma_fail_test, "testing: fail this many DMA descriptor allocations on mmc0");
+ 
+ enum jz4740_mmc_version {
+ 	JZ_MMC_JZ4740,
+@@ -178,6 +195,9 @@
+ 	struct dma_chan *dma_rx;
+ 	struct dma_chan *dma_tx;
+ 	bool use_dma;
++	/* the request's descriptor, prepared before its command is sent */
++	struct dma_async_tx_descriptor *dma_desc;
++	struct work_struct dma_wait;
+ 
+ /* The DMA trigger level is 8 words, that is to say, the DMA read
+  * trigger is when data words in MSC_RXFIFO is >= 8 and the DMA write
+@@ -324,18 +344,17 @@
+ 	return data->sg_count;
+ }
+ 
+-static int jz4740_mmc_start_dma_transfer(struct jz4740_mmc_host *host,
+-					 struct mmc_data *data)
++/* Prepares the descriptor for data (already mapped) in host->dma_desc: 0, or -ENOMEM */
++static int jz4740_mmc_prep_dma_desc(struct jz4740_mmc_host *host,
++				    struct mmc_data *data)
+ {
+ 	struct dma_chan *chan = jz4740_mmc_get_dma_chan(host, data);
+-	struct dma_async_tx_descriptor *desc;
+ 	struct dma_slave_config conf = {
+ 		.src_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES,
+ 		.dst_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES,
+ 		.src_maxburst = JZ4740_MMC_FIFO_HALF_SIZE,
+ 		.dst_maxburst = JZ4740_MMC_FIFO_HALF_SIZE,
+ 	};
+-	int sg_count;
+ 
+ 	if (data->flags & MMC_DATA_WRITE) {
+ 		conf.direction = DMA_MEM_TO_DEV;
+@@ -345,30 +364,27 @@
+ 		conf.src_addr = host->mem_res->start + JZ_REG_MMC_RXFIFO;
+ 	}
+ 
+-	sg_count = jz4740_mmc_prepare_dma_data(host, data, COOKIE_MAPPED);
+-	if (sg_count < 0)
+-		return sg_count;
+-
+ 	dmaengine_slave_config(chan, &conf);
+-	desc = dmaengine_prep_slave_sg(chan, data->sg, sg_count,
+-			conf.direction,
+-			DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
+-	if (!desc) {
+-		dev_err(mmc_dev(host->mmc),
+-			"Failed to allocate DMA %s descriptor",
+-			 conf.direction == DMA_MEM_TO_DEV ? "TX" : "RX");
+-		goto dma_unmap;
++	if (host->mmc->index == 0 && READ_ONCE(dma_fail_test) > 0) {
++		WRITE_ONCE(dma_fail_test, dma_fail_test - 1);
++		host->dma_desc = NULL;
++	} else {
++		host->dma_desc = dmaengine_prep_slave_sg(chan, data->sg, data->sg_count,
++				conf.direction,
++				DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
+ 	}
++	return host->dma_desc ? 0 : -ENOMEM;
++}
+ 
+-	dmaengine_submit(desc);
+-	dma_async_issue_pending(chan);
++/* Starts the transfer whose descriptor was prepared before its command was sent */
++static void jz4740_mmc_start_dma_transfer(struct jz4740_mmc_host *host,
++					  struct mmc_data *data)
++{
++	struct dma_chan *chan = jz4740_mmc_get_dma_chan(host, data);
+ 
+-	return 0;
+-
+-dma_unmap:
+-	if (data->host_cookie == COOKIE_MAPPED)
+-		jz4740_mmc_dma_unmap(host, data);
+-	return -ENOMEM;
++	dmaengine_submit(host->dma_desc);
++	host->dma_desc = NULL;
++	dma_async_issue_pending(chan);
+ }
+ 
+ static void jz4740_mmc_pre_request(struct mmc_host *mmc,
+@@ -462,6 +478,11 @@
+ 	data = req->data;
+ 	host->req = NULL;
+ 
++	if (host->dma_desc) {
++		/* prepared, never started (the command failed): give it back */
++		dmaengine_terminate_async(jz4740_mmc_get_dma_chan(host, data));
++		host->dma_desc = NULL;
++	}
+ 	if (data && data->host_cookie == COOKIE_MAPPED)
+ 		jz4740_mmc_dma_unmap(host, data);
+ 	mmc_request_done(host->mmc, req);
+@@ -784,7 +805,7 @@
+ 			 * jz4740_mmc_prepare_dma_data() and
+ 			 * jz4740_mmc_start_dma_transfer().
+ 			 */
+-			timeout = jz4740_mmc_start_dma_transfer(host, data);
++			jz4740_mmc_start_dma_transfer(host, data);
+ 			data->bytes_xfered = data->blocks * data->blksz;
+ 		} else if (data->flags & MMC_DATA_READ)
+ 			/* Use PIO if DMA is not enabled.
+@@ -921,12 +942,10 @@
+ 	return real_rate;
+ }
+ 
+-static void jz4740_mmc_request(struct mmc_host *mmc, struct mmc_request *req)
++static void jz4740_mmc_send_request(struct jz4740_mmc_host *host)
+ {
+-	struct jz4740_mmc_host *host = mmc_priv(mmc);
++	struct mmc_request *req = host->req;
+ 
+-	host->req = req;
+-
+ 	jz4740_mmc_write_irq_reg(host, ~0);
+ 	jz4740_mmc_set_irq_enabled(host, JZ_MMC_IRQ_END_CMD_RES, true);
+ 
+@@ -935,6 +954,62 @@
+ 	mod_timer(&host->timeout_timer,
+ 		  jiffies + msecs_to_jiffies(JZ_MMC_REQ_TIMEOUT_MS));
+ 	jz4740_mmc_send_command(host, req->cmd);
++}
++
++static const char *jz4740_mmc_dir(struct mmc_data *data)
++{
++	return data->flags & MMC_DATA_WRITE ? "TX" : "RX";
++}
++
++/* No descriptor when the request came: ask again, sleeping, then send it or fail it */
++static void jz4740_mmc_dma_wait(struct work_struct *work)
++{
++	struct jz4740_mmc_host *host = container_of(work, struct jz4740_mmc_host, dma_wait);
++	struct mmc_data *data = host->req->data;
++	int tries;
++
++	for (tries = 1; tries <= JZ_MMC_DMA_PREP_TRIES; tries++) {
++		msleep(JZ_MMC_DMA_PREP_WAIT_MS);
++		if (!jz4740_mmc_prep_dma_desc(host, data)) {
++			dev_info(mmc_dev(host->mmc), "DMA %s descriptor on try %d\n",
++				 jz4740_mmc_dir(data), tries + 1);
++			jz4740_mmc_send_request(host);
++			return;
++		}
++	}
++	dev_err(mmc_dev(host->mmc),
++		"no DMA %s descriptor after %d tries: the request fails (nothing was sent)\n",
++		jz4740_mmc_dir(data), tries);
++	host->req->cmd->error = -ENOMEM;
++	jz4740_mmc_request_done(host);
++}
++
++static void jz4740_mmc_request(struct mmc_host *mmc, struct mmc_request *req)
++{
++	struct jz4740_mmc_host *host = mmc_priv(mmc);
++
++	host->req = req;
++
++	/*
++	 * Before anything is sent: map the data and prepare its descriptor.
++	 * Formerly done once the command's response came; a failure then
++	 * (no memory for the descriptor) left the request waiting with no IRQ
++	 * enabled and no timer armed, and every later access to the card hung.
++	 */
++	if (host->use_dma && req->data) {
++		int ret = jz4740_mmc_prepare_dma_data(host, req->data, COOKIE_MAPPED);
++
++		if (ret < 0) {
++			req->cmd->error = ret;
++			jz4740_mmc_request_done(host);
++			return;
++		}
++		if (jz4740_mmc_prep_dma_desc(host, req->data)) {
++			schedule_work(&host->dma_wait);
++			return;
++		}
++	}
++	jz4740_mmc_send_request(host);
+ }
+ 
+ static void jz4740_mmc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
+@@ -1117,6 +1192,7 @@
+ 
+ 	jz4740_mmc_clock_disable(host);
+ 	timer_setup(&host->timeout_timer, jz4740_mmc_timeout, 0);
++	INIT_WORK(&host->dma_wait, jz4740_mmc_dma_wait);
+ 
+ 	ret = jz4740_mmc_acquire_dma_channels(host);
+ 	if (ret == -EPROBE_DEFER)
+@@ -1152,6 +1228,7 @@
+ 	struct jz4740_mmc_host *host = platform_get_drvdata(pdev);
+ 
+ 	timer_delete_sync(&host->timeout_timer);
++	cancel_work_sync(&host->dma_wait);
+ 	jz4740_mmc_set_irq_enabled(host, 0xff, false);
+ 	jz4740_mmc_reset(host);
+ 

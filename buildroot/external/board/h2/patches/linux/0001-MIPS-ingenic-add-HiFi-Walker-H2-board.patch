@@ -163,7 +163,7 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2.dts b/arch/mips/boot/dts/i
 +	/* Display and backlight: draft driver, enabled for stage-3 testing */
 +	backlight: backlight {
 +		compatible = "pwm-backlight";
-+		pwms = <&pwm 0 20000 0>;	/* 50 kHz: no visible flicker at the lowest levels on USB power (stock: 30 us) */
++		pwms = <&pwm 0 5000 0>;	/* 200 kHz: the least flicker at low brightness on a computer's USB power (stock: 30 us) */
 +		brightness-levels = <0 255>;
 +		num-interpolated-steps = <255>;
 +		default-brightness-level = <58>;	/* level 3's (the player's curve), unless the bootloader lit it at one (patch 0026) */

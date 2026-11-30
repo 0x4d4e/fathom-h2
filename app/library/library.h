@@ -448,4 +448,9 @@ float library_rg_gain(library_t *lib, int64_t id, int album);
 void     library_set_resume(library_t *lib, int64_t track_id, uint32_t ms);
 uint32_t library_resume(library_t *lib, int64_t track_id);
 
+/* How a name sorts in the library's lists (lower case, accents off Latin letters, leading
+ * punctuation skipped; strip_the: a leading "the " too, as albums, artists and folders):
+ * the fast-scroll letter is its first */
+void library_sort_key(const char *name, int strip_the, char *out, size_t cap);
+
 #endif

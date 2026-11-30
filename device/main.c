@@ -276,8 +276,11 @@ static void wifi_poll(lv_timer_t *t)
     unsigned s = wifi_seq();
     if (s == seen) return;
     seen = s;
-    char msg[96];
-    if (wifi_take_message(msg, sizeof msg)) ui_toast(msg, 2500);
+    char msg[200];
+    if (wifi_take_message(msg, sizeof msg)) {
+        int ms = 2000 + 40 * (int)strlen(msg);     /* (long enough to read: why a join failed is a sentence or two) */
+        ui_toast(msg, ms > 7000 ? 7000 : ms);
+    }
     radio_net_feed();   /* (first: what the UI kept for the connection starts with the network known to be there) */
     ui_wifi_changed();
 }
@@ -994,6 +997,15 @@ int main(int argc, char **argv)
     if (have <= 0 && !settings_get_int("welcome.seen", 0)) {
         ui_show_welcome();
         settings_set_int("welcome.seen", 1);
+        settings_save();
+    }
+    /* The time zone, asked once if none is set: a fresh install after its welcome and its first
+     * scan, an update (the first start of another version over a library) after What's new.
+     * ui_ask_time_zone waits until neither is over the screen. */
+    int updated = have > 0 && strcmp(settings_get("version.started", ""), FATHOM_VERSION) != 0;
+    if (have <= 0 || updated) ui_ask_time_zone();
+    if (strcmp(settings_get("version.started", ""), FATHOM_VERSION)) {
+        settings_set("version.started", FATHOM_VERSION);
         settings_save();
     }
     screen_set(1);

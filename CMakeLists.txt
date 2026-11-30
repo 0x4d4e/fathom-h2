@@ -199,6 +199,7 @@ fathom_test(bootlight SOURCES bootloader/fathom/bootlight.c DEFS BOOTLIGHT_HOST 
 fathom_test(pcmring SOURCES app/audio/pcmring.c INCLUDES app)
 fathom_test(batlog LIBS fathom_core)
 fathom_test(wifitxt LIBS fathom_core)
+fathom_test(wifiwhy LIBS fathom_core)
 fathom_test(fsafe LIBS fathom_core)
 fathom_test(settings LIBS fathom_core)
 fathom_test(lang LIBS fathom_core)

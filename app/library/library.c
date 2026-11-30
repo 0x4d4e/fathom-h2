@@ -216,7 +216,7 @@ static const char *const INDEXES_7_8[] = {
 static void migrate(library_t *lib, int version)
 {
     g_up_done = 0;
-    g_up_total = 4 + (int)(sizeof INDEXES_7_8 / sizeof *INDEXES_7_8);
+    g_up_total = 4 + (int)(sizeof INDEXES_7_8 / sizeof *INDEXES_7_8) + (version < 10);   /* (10: the sort keys again) */
     /* columns added after the first release of the schema (errors: already there) */
     sqlite3_exec(lib->db, "ALTER TABLE tracks ADD COLUMN favourite INTEGER DEFAULT 0", NULL, NULL, NULL);
     sqlite3_exec(lib->db, "ALTER TABLE tracks ADD COLUMN resume_ms INTEGER DEFAULT 0", NULL, NULL, NULL);
@@ -314,6 +314,32 @@ static void migrate(library_t *lib, int version)
     up_tick();
     for (size_t i = 0; i < sizeof INDEXES_7_8 / sizeof *INDEXES_7_8; i++) {
         sqlite3_exec(lib->db, INDEXES_7_8[i], NULL, NULL, NULL);
+        up_tick();
+    }
+    /* 10: names sort with accents off their Latin letters (É among the E's, not after Z):
+     * every sort key written again, once; the rows whose key is the same left as they are */
+    if (version < 10) {
+        sqlite3_exec(lib->db,
+            "BEGIN;"
+            "UPDATE tracks SET sort=songkey(COALESCE(title,'')) WHERE sort IS NOT songkey(COALESCE(title,''));"
+            "UPDATE albums SET sort=sortkey(COALESCE(title,'')) WHERE sort IS NOT sortkey(COALESCE(title,''));"
+            "UPDATE artists SET sort=sortkey(sort) WHERE sort IS NOT sortkey(sort);"
+            "UPDATE folders SET sort=sortkey(COALESCE(name,'')) WHERE sort IS NOT sortkey(COALESCE(name,''));",
+            NULL, NULL, NULL);
+        sqlite3_stmt *q = prep(lib->db, "SELECT id, path FROM playlists");
+        sqlite3_stmt *u = prep(lib->db, "UPDATE playlists SET sort=?1 WHERE id=?2 AND sort IS NOT ?1");
+        while (q && u && sqlite3_step(q) == SQLITE_ROW) {
+            char sort[300];
+            const char *path = (const char *)sqlite3_column_text(q, 1);
+            playlist_sort_key(path ? path : "", sort, sizeof sort);
+            sqlite3_reset(u);
+            sqlite3_bind_text(u, 1, sort, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(u, 2, sqlite3_column_int64(q, 0));
+            sqlite3_step(u);
+        }
+        sqlite3_finalize(q);
+        sqlite3_finalize(u);
+        sqlite3_exec(lib->db, "COMMIT", NULL, NULL, NULL);
         up_tick();
     }
     sqlite3_exec(lib->db, "PRAGMA user_version=" LIB_STR(LIB_SCHEMA_V), NULL, NULL, NULL);
@@ -1184,8 +1210,34 @@ static size_t lead_punct(const unsigned char *p)
     return 0;
 }
 
-/* How names sort: lower case, leading punctuation skipped (unless that's all
- * there is), and for albums, artists and folders a leading "the " too. */
+/* A Latin letter with an accent (or a stroke) as its plain one, for sorting: É as e,
+ * Ł as l, Š as s, and the ligatures as two (Æ ae, Œ oe, ß ss, Þ th, Ĳ ij). U+00C0
+ * to U+017F (Latin-1 and Latin Extended-A); '_' is no letter (× ÷). The letters
+ * written in out (lower case), and how many bytes of p they were; 0: not one of them. */
+static const char FOLD_C0[] = "aaaaaa_ceeeeiiiidnooooo_ouuuuy__aaaaaa_ceeeeiiiidnooooo_ouuuuy_y";
+static const char FOLD_100[] = "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllll"
+                               "nnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+static size_t fold_latin(const unsigned char *p, char out[3])
+{
+    if (!((p[0] == 0xC3 || p[0] == 0xC4 || p[0] == 0xC5) && (p[1] & 0xC0) == 0x80)) return 0;
+    unsigned cp = (unsigned)(p[0] & 0x1F) << 6 | (p[1] & 0x3F);
+    if (cp < 0xC0) return 0;
+    static const struct { unsigned cp; const char *s; } TWO[] = {
+        {0xC6, "ae"}, {0xE6, "ae"}, {0xDE, "th"}, {0xFE, "th"}, {0xDF, "ss"}, {0x132, "ij"}, {0x133, "ij"},
+        {0x152, "oe"}, {0x153, "oe"},
+    };
+    for (size_t i = 0; i < sizeof TWO / sizeof TWO[0]; i++)
+        if (TWO[i].cp == cp) { memcpy(out, TWO[i].s, 3); return 2; }
+    char c = cp < 0x100 ? FOLD_C0[cp - 0xC0] : FOLD_100[cp - 0x100];
+    if (c == '_') return 0;
+    out[0] = c;
+    out[1] = '\0';
+    return 2;
+}
+
+/* How names sort: lower case, accents taken off Latin letters (É as E: among the
+ * E's, not after Z, as the fast-scroll letter has it), leading punctuation skipped
+ * (unless that's all there is), and for albums, artists and folders a leading "the " too. */
 static void sort_key_ex(const char *in, char *out, size_t cap, int strip_the)
 {
     const unsigned char *p = (const unsigned char *)in;
@@ -1195,12 +1247,23 @@ static void sort_key_ex(const char *in, char *out, size_t cap, int strip_the)
     }
     if (!*p) p = (const unsigned char *)in;
     size_t w = 0;
-    for (; *p && w + 1 < cap; p++) out[w++] = (char)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p);
+    while (*p && w + 1 < cap) {
+        char f[3];
+        size_t k = fold_latin(p, f);
+        if (k) {
+            for (const char *c = f; *c && w + 1 < cap; c++) out[w++] = *c;
+            p += k;
+        } else {
+            out[w++] = (char)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p);
+            p++;
+        }
+    }
     out[w] = '\0';
     if (strip_the && !strncmp(out, "the ", 4)) memmove(out, out + 4, strlen(out + 4) + 1);
 }
 
 void sort_key(const char *in, char *out, size_t cap) { sort_key_ex(in, out, cap, 1); }
+void library_sort_key(const char *name, int strip_the, char *out, size_t cap) { sort_key_ex(name, out, cap, strip_the); }
 
 static void sql_sortkey(sqlite3_context *ctx, int argc, sqlite3_value **argv)
 {
@@ -1582,13 +1645,15 @@ static int grp_mark(grp_t *g, int64_t artist, unsigned char bit)
 #define GRP_AA 1      /* seen as an album artist (its first spelling there wins) */
 #define GRP_NAMED 2   /* has a name from this pass */
 
-/* An artist's row given its name and sort key (un: g->ur, which keeps a name
- * it has, or g->ura, which takes this one) */
+/* An artist's row given its name and key (un: g->ur, which keeps a name it has,
+ * or g->ura, which takes this one); it sorts by its key with accents off (sort_key) */
 static void grp_name(sqlite3_stmt *un, const char *name, const char *key, int64_t artist)
 {
+    char sort[600];
+    sort_key(key, sort, sizeof sort);
     sqlite3_reset(un);
     sqlite3_bind_text(un, 1, name, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(un, 2, key, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(un, 2, sort, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(un, 3, artist);
     sqlite3_step(un);
 }

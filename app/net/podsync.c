@@ -462,6 +462,7 @@ static void search(job_t *j, unsigned gen)
         long len = g_fetch(url, buf, SEARCH_ANSWER, &P.abort);
         if (len == -2) len = (long)strlen(buf);
         if (len > 0) n = pod_parse_search(buf, (size_t)len, found, POD_SEARCH_MAX);
+        if (n > 0) n = pod_search_filter(j->title, found, n);   /* (a word half typed: Apple's unrelated shows out) */
     }
     free(buf);
     pthread_mutex_lock(&P.mu);

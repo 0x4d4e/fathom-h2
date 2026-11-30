@@ -117,7 +117,7 @@ typedef enum {
     ST_BT, ST_WIFI,
     ST_SHUF_BY, ST_SHUF_FRESH, ST_SHUF_INTERLUDES, ST_SHUF_WORKS, ST_SHUF_SPOKEN, ST_BALANCE, ST_VOL_LIMIT, ST_PURE, ST_TRANSPORT, ST_BATTERY, ST_LANGUAGE,
     ST_THEME, ST_ALBUM_ARTISTS, ST_POD_AUTO, ST_POD_KEEP, ST_POD_CLEAN, ST_POD_SPEED, ST_FIND_COVERS, ST_CROSSFEED, ST_WIDTH,
-    ST_HOME_SCREEN, ST_N_UNREAD, ST_PACKS,
+    ST_HOME_SCREEN, ST_N_UNREAD, ST_PACKS, ST_WRAP,
 } setting_t;
 
 /* The theme editor: its colours, as it names them, and its rows */
@@ -189,10 +189,12 @@ struct ui_state {
     int battery_pct;        /* -1 = unknown (hidden) */
     lv_obj_t *toast, *toast_lbl;
     lv_timer_t *toast_timer;
+    int toast_held;               /* a toast that stays until <Back> (ms 0): <Back> puts it away */
     lv_obj_t *lvl, *lvl_lbl, *lvl_bar;     /* level bar overlay (brightness) */
     lv_obj_t *letter, *letter_lbl;          /* fast scrolling: the current initial */
     lv_timer_t *letter_timer;
     uint32_t wheel_last; int wheel_streak;  /* wheel acceleration */
+    int wrapped;            /* the list just went round: +1 past its end to its start, -1 back (the rows slide that way) */
 
     /* typing with the wheel (Search, Rename): the text, and the letter shown */
     char entry[64];
@@ -202,8 +204,13 @@ struct ui_state {
      * from Search or a name): that screen's text and wheel, kept meanwhile */
     char entry_kept[64];
     int entry_kept_ch, entry_kept_back, entry_kept_on;
-    uint32_t ok_tick;                       /* when OK last added a letter (a second OK soon after: double-click) */
-    int ok_added;
+    /* Find stations and Find podcasts search by themselves a moment after
+     * the typing stops (find_timer); find_jump: the answer, when it comes,
+     * takes the selection to the first one found (asked for with <Menu> or
+     * the wheel's Search, not while typing) */
+    lv_timer_t *find_timer;
+    int find_jump;
+    char pod_asked[64];                     /* the podcast search last asked for */
     lib_search_t found;                     /* Search: the results */
     int64_t rename_id;
     lv_timer_t *lvl_timer;

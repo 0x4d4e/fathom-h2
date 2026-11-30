@@ -1,0 +1,80 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] a2dp: software volume for a device without its own
+
+With --a2dp-volume (native volume) the PCM's volume is the device's own,
+set over AVRCP absolute volume. A device that doesn't take it (many
+Bluetooth receivers, some older headphones) gets no transport Volume from
+BlueZ: setting the volume then did nothing, and a player's volume keys
+were dead (a user's report: "Seems to force that back on the headphones or
+Bluetooth receiver").
+
+When BlueZ's SetConfiguration carries no Volume, the A2DP source PCM now
+uses software volume; when a Volume arrives later (AVRCP often connects
+after A2DP), it goes back to native volume. A soft volume the storage kept
+from such a fallback is undone at the next configuration.
+---
+--- a/src/ba-transport.h
++++ b/src/ba-transport.h
+@@ -131,6 +131,9 @@
+ 			uint16_t delay;
+ 			/* volume reported by BlueZ */
+ 			uint16_t volume;
++			/* native volume asked for, but BlueZ reported none (the device has
++			 * no AVRCP absolute volume): software volume until it does */
++			bool volume_fallback;
+ 
+ 			struct ba_transport_pcm pcm;
+ 			/* PCM for back-channel stream */
+--- a/src/bluez.c
++++ b/src/bluez.c
+@@ -456,6 +456,7 @@
+ 	char *device_path = NULL;
+ 	a2dp_t configuration = {};
+ 	uint16_t volume = 127;
++	bool has_volume = false;
+ 	uint16_t delay = 150;
+ 
+ 	const char *transport_path;
+@@ -513,6 +514,7 @@
+ 				g_variant_validate_value(value, G_VARIANT_TYPE_UINT16, property)) {
+ 			/* received volume is in range [0, 127] */
+ 			volume = g_variant_get_uint16(value);
++			has_volume = true;
+ 		}
+ 
+ 		g_variant_unref(value);
+@@ -551,6 +553,18 @@
+ 		goto fail;
+ 	}
+ 
++	/* Native volume asked for, but the device has none (BlueZ reports a
++	 * transport volume only when the device takes AVRCP absolute volume):
++	 * software volume, or the volume keys would do nothing. Back to native
++	 * when BlueZ reports one (AVRCP often connects after A2DP). Also undoes
++	 * a soft volume the storage kept from such a fallback. */
++	if (t->profile & BA_TRANSPORT_PROFILE_A2DP_SOURCE && config.a2dp.volume) {
++		t->a2dp.volume_fallback = !has_volume;
++		t->a2dp.pcm.soft_volume = !has_volume;
++		if (!has_volume)
++			info("No A2DP volume from the device: software volume");
++	}
++
+ 	/* Skip volume level initialization in case of A2DP Source
+ 	 * profile and software volume control. */
+ 	if (!(t->profile & BA_TRANSPORT_PROFILE_A2DP_SOURCE &&
+@@ -1493,6 +1507,15 @@
+ 				g_variant_validate_value(value, G_VARIANT_TYPE_UINT16, property)) {
+ 			/* received volume is in range [0, 127] */
+ 			uint16_t volume = t->a2dp.volume = g_variant_get_uint16(value);
++			if (t->a2dp.volume_fallback) {
++				/* the device's own volume after all: back to it */
++				info("A2DP volume from the device: native volume");
++				t->a2dp.volume_fallback = false;
++				pthread_mutex_lock(&t->a2dp.pcm.mutex);
++				t->a2dp.pcm.soft_volume = false;
++				pthread_mutex_unlock(&t->a2dp.pcm.mutex);
++				bluealsa_dbus_pcm_update(&t->a2dp.pcm, BA_DBUS_PCM_UPDATE_SOFT_VOLUME);
++			}
+ 			if (t->profile & BA_TRANSPORT_PROFILE_A2DP_SOURCE &&
+ 					t->a2dp.pcm.soft_volume)
+ 				debug("Skipping A2DP volume update: %u", volume);

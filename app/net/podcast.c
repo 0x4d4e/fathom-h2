@@ -19,6 +19,7 @@
 
 #include "net/json.h"
 #include "net/sha256.h"
+#include "library/playlist.h"   /* text_search_fold */
 
 #ifdef FATHOM_HAVE_FFMPEG
 #include <libavformat/avformat.h>
@@ -509,6 +510,39 @@ int pod_parse_search(const char *json, size_t len, pod_show_t *out, int max)
         out[n++] = s;
     }
     return n;
+}
+
+/* word (n bytes) is in text (folded, its spaces taken out: "radio lab" finds Radiolab) */
+static int in_text(const char *text, const char *word, size_t n)
+{
+    for (const char *p = text; *p; p++)
+        if (!strncmp(p, word, n)) return 1;
+    return 0;
+}
+
+int pod_search_filter(const char *term, pod_show_t *s, int n)
+{
+    char t[256];
+    text_search_fold(term ? term : "", t, sizeof t);
+    if (!t[0]) return n;
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        char f[sizeof s[i].title];                   /* (its title alone: an author "ENC | ..." made "enc" find "Vive tu llamado") */
+        text_search_fold(s[i].title, f, sizeof f);
+        size_t k = 0;
+        for (size_t r = 0; f[r]; r++)
+            if (f[r] != ' ') f[k++] = f[r];
+        f[k] = '\0';
+        int all = 1;
+        for (const char *w = t; *w && all; ) {
+            const char *sp = strchr(w, ' ');
+            size_t len = sp ? (size_t)(sp - w) : strlen(w);
+            all = in_text(f, w, len);
+            w = sp ? sp + 1 : w + len;
+        }
+        if (all) s[kept++] = s[i];
+    }
+    return kept;
 }
 
 int pod_parse_chapters(const char *json, size_t len, pod_chapter_t *out, int max)

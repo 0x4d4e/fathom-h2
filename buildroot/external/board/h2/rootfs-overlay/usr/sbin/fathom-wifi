@@ -33,6 +33,7 @@ CTRL=/var/run/wpa_supplicant
 MMC=/sys/bus/platform/drivers/jz4740-mmc
 DEV=13460000.mmc
 FW=/mnt/sd/fathom/firmware/brcm/brcmfmac43430-sdio.bin
+SETTINGS=/mnt/sd/fathom/settings.ini      # the player's: its time zone (clock.tz) gives the Wi-Fi country
 JOIN=40                                 # connect waits up to this many half seconds
 UPTIME=/proc/uptime
 LOCK=/var/run/fathom-wifi.lock          # one of on, off, connect, forget at a time: its pid in $LOCK/pid
@@ -198,14 +199,55 @@ roomy() {
 # stock one's place. Without them a Wi-Fi scan takes the radio the chip shares
 # with Bluetooth for its whole length: a gap in the headphones every 5 s while
 # no saved network is in range. Made again whenever the stock file is newer.
+#
+# The country, too: the stock file says ccode=ALL, the firmware's world rules.
+# Channels 1 to 13 wherever they are allowed, which is almost everywhere: a
+# router set to Auto in Europe often takes 12 or 13. The time zone set in
+# Settings > About > Clock gives the country it's in (or one with the same Wi-Fi
+# rules, where the firmware's own table lacks it), and the firmware's rules for
+# it; the US-style zones 1 to 11, as US rules say. No zone chosen (UTC), or one
+# not listed: EU, 1 to 13, so Wi-Fi works before anyone sets a clock. Taken at
+# each start of Wi-Fi: a zone changed counts from the next.
 NV=${FW%.bin}.txt
 NVB=${FW%.bin}.hifiwalker,h2.txt
+country() {
+    tz=$(sed -n 's/^clock\.tz[[:space:]]*=[[:space:]]*//p' "$SETTINGS" 2>/dev/null | tail -1)
+    case "$tz" in
+    Honolulu|Anchorage|"Los Angeles"|Phoenix|Denver|Chicago|"New York"|Halifax|"St. John's"|"Mexico City") cc=US ;;
+    "Bogota, Lima") cc=CO ;;
+    "Sao Paulo"|"Buenos Aires") cc=BR ;;
+    "Paris, Berlin") cc=DE ;;
+    London|Lisbon|"Athens, Helsinki") cc=EU ;;
+    Lagos) cc=NG ;;
+    Johannesburg) cc=ZA ;;
+    Istanbul) cc=TR ;;
+    Moscow) cc=KZ ;;
+    Nairobi) cc=KE ;;
+    Tehran) cc=IR ;;
+    Dubai) cc=AE ;;
+    Karachi) cc=PK ;;
+    India|Kathmandu|Dhaka) cc=IN ;;
+    "Bangkok, Jakarta") cc=TH ;;
+    "China, Singapore") cc=SG ;;
+    "Tokyo, Seoul") cc=JP ;;
+    Adelaide|Brisbane|Sydney|Auckland) cc=NZ ;;
+    *) cc=EU ;;                                      # (UTC, none set: 1 to 13)
+    esac
+}
 nvram() {
     [ -f $NV ] || return 0
-    grep -q '^btc_mode=' $NV && { rm -f "$NVB"; return 0; }   # (its own: as it is)
-    [ -f "$NVB" ] && [ ! $NV -nt "$NVB" ] && grep -q '^btc_mode=' "$NVB" && return 0
-    { cat $NV; printf '\n# Bluetooth coexistence (Cypress; fathom-wifi adds it)\nbtc_mode=1\nbtc_params8=0x4e20\nbtc_params1=0x7530\n'; } > "$NVB.new" &&
-        mv "$NVB.new" "$NVB" && sync
+    country
+    own=; grep -q '^btc_mode=' $NV && own=1          # (its own coexistence: as it is)
+    [ -n "$own" ] && [ -z "$cc" ] && { rm -f "$NVB"; return 0; }
+    mark="# country: ${cc:-as in the stock file}"   # (no quote mark inside: sh reads it as one)
+    [ -f "$NVB" ] && [ ! $NV -nt "$NVB" ] && grep -qxF "$mark" "$NVB" && return 0
+    {
+        if [ -z "$cc" ]; then cat $NV
+        elif grep -q '^ccode=' $NV; then sed -e "s/^ccode=.*/ccode=$cc/" -e '/^regrev=/d' $NV
+        else cat $NV; printf '\nccode=%s\n' "$cc"; fi
+        [ -z "$own" ] && printf '\n# Bluetooth coexistence (Cypress; fathom-wifi adds it)\nbtc_mode=1\nbtc_params8=0x4e20\nbtc_params1=0x7530\n'
+        printf '%s\n' "$mark"
+    } > "$NVB.new" && mv "$NVB.new" "$NVB" && sync
 }
 
 # Saved with every network enabled. Picking one makes wpa_supplicant disable all

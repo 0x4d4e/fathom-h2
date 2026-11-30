@@ -16,7 +16,7 @@ set(_r ${FATHOM_ROOT}/app)
 
 set(FATHOM_SRC_CORE
   ${_r}/core/rng.c ${_r}/core/settings.c ${_r}/core/fsafe.c ${_r}/core/lang.c ${_r}/core/batlog.c
-  ${_r}/core/wifitxt.c ${_r}/core/datetime.c ${_r}/core/tz.c ${_r}/core/intern.c)
+  ${_r}/core/wifitxt.c ${_r}/core/wifiwhy.c ${_r}/core/datetime.c ${_r}/core/tz.c ${_r}/core/intern.c)
 
 # What of the library needs neither SQLite nor a decoder (the Mac's fathom_core has it)
 set(FATHOM_SRC_LIBRARY_BASE

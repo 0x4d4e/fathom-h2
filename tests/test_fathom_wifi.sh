@@ -7,7 +7,7 @@ set -u
 mkdir -p $T/wifi/usr/sbin $T/run $T/ctrl $T/st $T/fw
 # (nothing of the machine it runs on is touched: its modules, its MMC hosts, its /var/run and resolv.conf)
 sed -e "s#^W=.*#W=$T/wifi#" -e "s#^RUN=.*#RUN=$T/run#" -e "s#^CTRL=.*#CTRL=$T/ctrl#" \
-    -e "s#^FW=.*#FW=$T/fw/brcmfmac43430-sdio.bin#" -e "s#^JOIN=.*#JOIN=6#" \
+    -e "s#^FW=.*#FW=$T/fw/brcmfmac43430-sdio.bin#" -e "s#^JOIN=.*#JOIN=6#" -e "s#^SETTINGS=[^ ]*#SETTINGS=$T/settings.ini#" \
     -e "s#^UPTIME=.*#UPTIME=$T/uptime#" -e "s#^LOCK=[^ ]*#LOCK=$T/run/lock#" -e "s#^NTPLOCK=[^ ]*#NTPLOCK=$T/run/ntp.lock#" \
     -e "s#^MMC=.*#MMC=$T/mmc#" -e "s#/proc/modules#$T/modules#g" -e "s#^NET=[^ ]*#NET=$T/net/wlan0#" -e "s#^VM=.*#VM=$T/vm#" \
     -e "s#^BUDDY=.*#BUDDY=$T/buddyinfo#" -e "s#^CHIPWAIT=[^ ]*#CHIPWAIT=30#" -e "s#/tmp/fathom-lat#$T/lat#" \
@@ -261,10 +261,22 @@ touch -t 202001010000 $NVB; touch -t 202001010001 $T/after; $T/fathom-wifi nvram
 check "nvram: not written again when it's up to date" '[ $T/after -nt $NVB ]'
 printf 'boardflags=0x00404201\nmuxenab=0x10\nnew=1\n' > $NV; $T/fathom-wifi nvram
 check "nvram: made again from a newer stock file" 'grep -qx new=1 $NVB && grep -qx btc_mode=1 $NVB'
-printf 'muxenab=0x10\nbtc_mode=4\n' > $NV; $T/fathom-wifi nvram
-check "nvram: a stock file with its own coexistence left as it is" '[ ! -f $NVB ]'
-rm -f $NV; $T/fathom-wifi nvram
+printf 'muxenab=0x10\nbtc_mode=4\n' > $NV; rm -f $NVB; $T/fathom-wifi nvram
+check "nvram: a stock file with its own coexistence: kept, the country (EU) added" 'grep -qx btc_mode=4 $NVB && ! grep -q btc_mode=1 $NVB && grep -qx ccode=EU $NVB'
+rm -f $NV $NVB; $T/fathom-wifi nvram
 check "nvram: no stock file, nothing made" '[ ! -f $NVB ]'
+# ...and the country, from the player's time zone (none set: EU, channels 1 to 13)
+printf 'boardflags=0x00404201\nccode=ALL\nregrev=0\n' > $NV; rm -f $NVB; $T/fathom-wifi nvram
+check "nvram: no time zone: EU (1 to 13), its regrev gone" 'grep -qx ccode=EU $NVB && ! grep -q ^regrev= $NVB && grep -qx btc_mode=1 $NVB'
+printf 'ui.theme = Studio Mint\nclock.tz = Paris, Berlin\n' > $T/settings.ini; $T/fathom-wifi nvram
+check "nvram: Paris, Berlin: DE, its regrev gone" 'grep -qx ccode=DE $NVB && ! grep -q ^regrev= $NVB && ! grep -q ccode=ALL $NVB && grep -qx btc_mode=1 $NVB'
+printf 'clock.tz = New York\n' > $T/settings.ini; $T/fathom-wifi nvram
+check "nvram: a zone changed: made again (US)" 'grep -qx ccode=US $NVB'
+printf 'clock.tz = UTC\n' > $T/settings.ini; $T/fathom-wifi nvram
+check "nvram: UTC: EU again" 'grep -qx ccode=EU $NVB'
+printf 'muxenab=0x10\nbtc_mode=4\n' > $NV; rm -f $NVB; printf 'clock.tz = London\n' > $T/settings.ini; $T/fathom-wifi nvram
+check "nvram: its own coexistence and a zone: the country added, its coexistence kept" 'grep -qx ccode=EU $NVB && grep -qx btc_mode=4 $NVB && ! grep -q btc_mode=1 $NVB'
+rm -f $NV $T/settings.ini
 
 # 9. Name lookups: the hook puts its options line in resolv.conf once, beside what udhcpc's
 # own script writes there (which rewrites only its "# wlan0" lines)

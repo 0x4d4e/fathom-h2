@@ -82,6 +82,12 @@ int pod_feed_complete(const char *xml, size_t len);
 int pod_parse_opml(const char *xml, size_t len, pod_show_t *out, int max);
 /* Apple's search answer: the shows, with a feed each. How many, -1 if it isn't one. */
 int pod_parse_search(const char *json, size_t len, pod_show_t *out, int max);
+/* Of n results, those that match what was typed, kept in order: each word of
+ * term is in the show's title (folded: case, Latin accents; its spaces
+ * ignored, "radio lab" finds Radiolab). Not its author: the owner's call. Apple's search matches whole words, and answers a word still being
+ * typed ("encry") with unrelated shows. A term with nothing to fold (Japanese
+ * alone): all kept. How many are left. */
+int pod_search_filter(const char *term, pod_show_t *s, int n);
 void pod_search_url(char *out, size_t cap, const char *term);
 /* Podcasting 2.0 chapters (JSON): up to max start times (ms) and titles. How many. */
 typedef struct { uint32_t start_ms; char title[96]; } pod_chapter_t;

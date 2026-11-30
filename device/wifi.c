@@ -12,6 +12,7 @@
 #include "shell.h"
 #include "core/lang.h"
 #include "core/wifitxt.h"
+#include "core/wifiwhy.h"
 #include "core/lat.h"
 #include "core/clock.h"
 #include "core/thread.h"
@@ -108,8 +109,9 @@ static struct {
     ui_wifi_status_t st;
     ui_wifi_net_t net[MAX_NET];
     int n_net;
-    char msg[96];
+    char msg[160];
     char msg_name[33];   /* a network's name for msg's %s ("Wi-Fi: %s"), "" if none */
+    char msg_more[16];   /* ...and its second %s (a channel, a code), "" if none */
     unsigned seq;
     char import[256];    /* wifi_import's file, once Wi-Fi is on ("" none) */
     int screen;          /* the screen is on (wifi_screen): the signal is worth asking for */
@@ -147,14 +149,17 @@ static void set_busy(const char *b)
 }
 
 /* A toast for the UI: text with a %s for name (translated when taken), or plain */
-static void say_name(const char *text, const char *name)
+static void say_name_more(const char *text, const char *name, const char *more)
 {
     pthread_mutex_lock(&W.mu);
     snprintf(W.msg, sizeof W.msg, "%s", text);
     snprintf(W.msg_name, sizeof W.msg_name, "%s", name);
+    snprintf(W.msg_more, sizeof W.msg_more, "%s", more);
     changed_locked();
     pthread_mutex_unlock(&W.mu);
 }
+
+static void say_name(const char *text, const char *name) { say_name_more(text, name, ""); }
 
 static void say(const char *m) { say_name(m, ""); }
 
@@ -238,6 +243,68 @@ static int wpa_ask(const char *cmd, char *reply, size_t cap)
     }
     close(fd);
     return len;
+}
+
+/* A listener on its control socket for the length of a join: what wpa_supplicant
+ * says meanwhile (why a join failed) waits on it, read after (wpa_listened).
+ * -1 if it couldn't be had: the join goes on without. */
+static int wpa_listen(void)
+{
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un me = {.sun_family = AF_UNIX}, it = {.sun_family = AF_UNIX};
+    snprintf(me.sun_path, sizeof me.sun_path, "/var/run/fathom-wifi/listen-%d", (int)getpid());
+    snprintf(it.sun_path, sizeof it.sun_path, "/var/run/wpa_supplicant/wlan0");
+    unlink(me.sun_path);
+    struct timeval tv = {2, 0};
+    char ok[16] = "";
+    if (bind(fd, (struct sockaddr *)&me, sizeof me) == 0) {
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        if (connect(fd, (struct sockaddr *)&it, sizeof it) == 0 && send(fd, "ATTACH", 6, 0) == 6) {
+            ssize_t n = recv(fd, ok, sizeof ok - 1, 0);
+            if (n >= 2 && !strncmp(ok, "OK", 2)) return fd;
+        }
+    }
+    unlink(me.sun_path);
+    close(fd);
+    return -1;
+}
+
+/* ...and what it heard, folded into w; the listener put away */
+static void wpa_listened(int fd, wifiwhy_info_t *w)
+{
+    char m[512];
+    ssize_t n;
+    while ((n = recv(fd, m, sizeof m - 1, MSG_DONTWAIT)) > 0) {
+        m[n] = '\0';
+        wifiwhy_line(w, m);
+    }
+    send(fd, "DETACH", 6, MSG_DONTWAIT);
+    struct sockaddr_un me;
+    socklen_t ml = sizeof me;
+    if (getsockname(fd, (struct sockaddr *)&me, &ml) == 0 && me.sun_path[0]) unlink(me.sun_path);
+    close(fd);
+}
+
+/* Why a join failed, said: what the network did, the channel when it didn't answer on 12 to 14 */
+static void say_why(const char *ssid, const wifiwhy_info_t *w)
+{
+    char more[16];
+    snprintf(more, sizeof more, "%d", w->why == WIFIWHY_NO_ANSWER ? w->channel : w->code);
+    switch (w->why) {
+    case WIFIWHY_NO_ANSWER:
+        if (w->channel >= 12 && w->channel <= 14)
+            say_name_more("Couldn't join %s: no answer on channel %s. The H2 may not use 12 and 13: try 1 to 11 on the router", ssid, more);
+        else say_name("Couldn't join %s: it didn't answer (too far away?)", ssid);
+        break;
+    case WIFIWHY_NOT_FOUND: say_name("Couldn't join %s: not in range", ssid); break;
+    case WIFIWHY_FULL: say_name("Couldn't join %s: too many devices on it", ssid); break;
+    case WIFIWHY_SECURITY: say_name_more("Couldn't join %s: its security isn't one the H2 has (code %s)", ssid, more); break;
+    case WIFIWHY_REFUSED: say_name_more("Couldn't join %s: the network said no (code %s)", ssid, more); break;
+    case WIFIWHY_WRONG_KEY: say_name("Wrong password for %s", ssid); break;
+    default: say_name("Couldn't join %s", ssid); break;
+    }
 }
 
 /* A command to it ("OK" back). 0 if it answered OK. */
@@ -571,15 +638,19 @@ static void do_cmd(int cmd, const char *ssid, const char *pass)
         snprintf(c, sizeof c, FATHOM_WIFI " connect %s %s >/dev/null 2>&1", q, pass[0] ? qp : "");
         /* It waits for the join (up to 20 s): joined, or why not. A network
          * it couldn't join isn't kept, nor one whose password is wrong. */
+        wifiwhy_info_t why;                      /* (what wpa_supplicant says meanwhile: why, if it fails) */
+        wifiwhy_init(&why);
+        int lfd = wpa_listen();
         int st = sh_run(c, NULL, 0);             /* (not logged: it has the password) */
+        if (lfd >= 0) wpa_listened(lfd, &why);
         connect_st = st;
         memset(c, 0, sizeof c);
         memset(qp, 0, sizeof qp);
-        if (st) fprintf(stderr, "wifi: couldn't join %s (%d)\n", ssid, st);
+        if (st) fprintf(stderr, "wifi: couldn't join %s (%d; why %d, code %d, channel %d)\n", ssid, st, (int)why.why, why.code, why.channel);
         if (st == 3) say("That password isn't valid: 8 to 63 characters");
         else if (st == 4) say_name("Wrong password for %s", ssid);
         else if (st == 6) say_name("Couldn't join %s yet", ssid);   /* (kept: joined when it answers) */
-        else if (st) say_name("Couldn't join %s", ssid);
+        else if (st) say_why(ssid, &why);           /* (what the network did, if wpa_supplicant said) */
         /* Joined: the address comes a moment later (fathom-wifi woke DHCP at
          * the join). Watched for every 250 ms by what costs nothing (the
          * lease's note of its network, the link, the interface's address),
@@ -896,9 +967,9 @@ int wifi_take_message(char *out, size_t cap)
 {
     pthread_mutex_lock(&W.mu);
     int have = W.msg[0] != '\0';
-    if (have && W.msg_name[0]) tr_fill(out, cap, W.msg, W.msg_name, NULL);   /* (on the UI's thread: the language's) */
+    if (have && W.msg_name[0]) tr_fill(out, cap, W.msg, W.msg_name, W.msg_more[0] ? W.msg_more : NULL);   /* (on the UI's thread: the language's) */
     else if (have) snprintf(out, cap, "%s", W.msg);
-    W.msg[0] = W.msg_name[0] = '\0';
+    W.msg[0] = W.msg_name[0] = W.msg_more[0] = '\0';
     pthread_mutex_unlock(&W.mu);
     return have;
 }

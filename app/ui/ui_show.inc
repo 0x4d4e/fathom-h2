@@ -209,6 +209,7 @@ static void show_named(const char *what)
             S.entry_back = 0;
             S.entry_ch = 0;
             push_ui(L_POD_SEARCH, "Find podcasts", 0);
+            S.find_jump = 1;                            /* (as with <Menu>: the first show selected) */
             pod_search_run();
             for (int i = 0; i < 300 && S.pod_search == 0; i++) {
                 pod_poll();

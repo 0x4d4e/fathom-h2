@@ -91,7 +91,7 @@ static const int AUTO_OFFS[] = {5, 15, 30, 0};               /* minutes; 0 = nev
 static const int SLEEPS[] = {0, 15, 30, 45, 60, 90, PLAYER_SLEEP_END_ALBUM};   /* minutes; 0 = off */
 static const setting_t DISPLAY_ROWS[] = {ST_BRIGHTNESS, ST_TIMEOUT, ST_DIM, ST_ON_CHARGING};
 /* (Language packs last: it isn't there without the packs' hooks) */
-static const setting_t INTERFACE_ROWS[] = {ST_THEME, ST_HOME_SCREEN, ST_COVERS, ST_ALBUM_FLOW, ST_ALBUM_ARTISTS, ST_LANGUAGE, ST_PACKS};
+static const setting_t INTERFACE_ROWS[] = {ST_THEME, ST_HOME_SCREEN, ST_COVERS, ST_ALBUM_FLOW, ST_ALBUM_ARTISTS, ST_WRAP, ST_LANGUAGE, ST_PACKS};
 static const int TIMEOUTS[] = {15, 30, 60, 120, 300, 0};   /* seconds; 0 = never */
 
 static const char *const CTX_LABEL[] = {
@@ -872,6 +872,10 @@ static void setting_row(setting_t st, int editing, char *main, size_t mn, char *
         snprintf(main, mn, "%s", tr("Artist names in Albums"));
         snprintf(meta, tn, "%s", on_off(album_artists_on()));
         break;
+    case ST_WRAP:
+        snprintf(main, mn, "%s", tr("Library lists go round"));
+        snprintf(meta, tn, "%s", on_off(settings_get_int("display.wrap", UI_WRAP_DEFAULT)));
+        break;
     case ST_COVERS: {
         static const char *const W[] = {"Off", "Albums", "Songs", "Albums, songs"};
         snprintf(main, mn, "%s", tr("Covers in lists"));
@@ -1094,7 +1098,6 @@ static void info_row(int64_t track, int i, char *main, size_t mn, char *meta, si
 
 #define WHEEL_W 84             /* the typing row's letters, at its right */
 #define WHEEL_CAP 48           /* a wheel word (Results, space), translated */
-#define DOUBLE_CLICK_MS 350   /* OK twice within this: Results (Search) or Done (Rename) */
 
 static const char *entry_letters(list_kind_t k)
 {
@@ -3414,7 +3417,13 @@ static void render_list(render_mode_t mode)
             snprintf(help, sizeof help, "%s\n\n%s", tr("Nothing found"), tr("<Back> deletes, <Prev> and <Next> move the cursor."));
         else
             snprintf(help, sizeof help, "%s",
-                     tr("Scroll the wheel, <Play> once to type, twice fast to finish, <Back> deletes, <Prev> and <Next> move the cursor."));
+                     tr(l->kind == L_WIFI_PASS
+                            ? "Scroll the wheel, <Play> types, <Menu> skips to a A 0 !, Join is just before a, <Back> deletes."
+                        : l->kind == L_SEARCH
+                            ? "Scroll the wheel, <Play> types, <Menu> goes to the results, <Back> deletes, <Prev> and <Next> move the cursor."
+                        : l->kind == L_RENAME
+                            ? "Scroll the wheel, <Play> types, <Menu> when done, <Back> deletes, <Prev> and <Next> move the cursor."
+                            : "Scroll the wheel, <Play> types, <Menu> searches, <Back> deletes, <Prev> and <Next> move the cursor."));
         set_text(S.empty, help);
     }
     if (n == 0) {
@@ -3466,6 +3475,7 @@ static void render_list(render_mode_t mode)
         int from = S.rows_off + top_delta * ROW_PITCH;
         if (from > ROW_PITCH) from = ROW_PITCH;
         if (from < -ROW_PITCH) from = -ROW_PITCH;
+        if (S.wrapped) from = S.wrapped * ROW_PITCH;   /* (gone round: on in the way it was turned, not back up the list) */
         lv_anim_delete(S.rows_box, anim_rows);
         S.rows_off = from;
         rows_box_place();
@@ -3484,6 +3494,7 @@ static void render_list(render_mode_t mode)
     S.last_top = l->top;
     S.last_kind = l->kind;
     S.last_parent = l->parent;
+    S.wrapped = 0;
 }
 
 static void fmt_rate(char *b, size_t n, uint32_t rate)
@@ -3886,6 +3897,7 @@ static void toast_hide(lv_timer_t *t)
     (void)t;
     if (S.toast) lv_obj_add_flag(S.toast, LV_OBJ_FLAG_HIDDEN);
     S.toast_timer = NULL;
+    S.toast_held = 0;
     S.help_shown = 0;       /* (a help gone by itself: the next <Menu> shows one, it doesn't put this one away) */
 }
 
@@ -4726,8 +4738,15 @@ static void toast_show(const char *text, int ms, const lv_font_t *font)
      * "Charge the player to 15 %" at Install was drawn underneath) */
     if (S.upd_ov) lv_obj_move_foreground(S.toast);
     lv_obj_align(S.toast, LV_ALIGN_BOTTOM_MID, 0, -16);
-    popup_arm(&S.toast_timer, toast_hide, (uint32_t)ms);
-    if (S.toast_timer) lv_timer_set_period(S.toast_timer, (uint32_t)ms);
+    /* ms 0: held until <Back> (key_do), for what takes a while to read */
+    S.toast_held = ms <= 0;
+    if (S.toast_held) {
+        if (S.toast_timer) lv_timer_delete(S.toast_timer);
+        S.toast_timer = NULL;
+    } else {
+        popup_arm(&S.toast_timer, toast_hide, (uint32_t)ms);
+        if (S.toast_timer) lv_timer_set_period(S.toast_timer, (uint32_t)ms);
+    }
     S.help_shown = 0;
 }
 
@@ -4747,6 +4766,7 @@ static const char *setting_help(setting_t st)
     case ST_COVERS: return "Show album covers in lists of albums and of songs.";
     case ST_ALBUM_FLOW: return "Browse albums by their covers: in every list of albums, or only inside an artist.";
     case ST_ALBUM_ARTISTS: return "Display artist name when browsing albums.";
+    case ST_WRAP: return "Turn slowly past the end of Albums, Artists, Songs and the library's other lists to their start, and back.";
     case ST_BRIGHTNESS: return "How bright the screen is. Press <Play>, then turn the wheel.";
     case ST_TIMEOUT: return "How long the screen stays on. Saves battery.";
     case ST_DIM: return "Dims the screen 5 seconds before it turns off.";
@@ -5418,6 +5438,7 @@ static void render(render_mode_t mode)
         if (!render_flow(mode)) render_list(mode);
     }
     S.last_np = S.now_playing_view;
+    S.wrapped = 0;                         /* (Home's tiles and the cover flow: theirs said, or not wanted) */
     pending_free();   /* the key did not change screens: drop the unused snapshot */
 }
 
@@ -5722,8 +5743,10 @@ static void rd_list_done(rdir_result_t *r, int depth)
         S.rd_n = r->n;
         r->st = NULL;
         r->meta = NULL;
-        /* Search: still on the letters after asking, the selection goes to the first station */
-        if (l->kind == L_RDIR_SEARCH && l->sel == 0 && S.rd_n > 0 && depth == S.depth) l->sel = 1;
+        /* Search: still on the letters after asking, the selection goes to the
+         * first station; not for a search that came by itself while typing */
+        if (l->kind == L_RDIR_SEARCH && S.find_jump && l->sel == 0 && S.rd_n > 0 && depth == S.depth) l->sel = 1;
+        if (l->kind == L_RDIR_SEARCH) S.find_jump = 0;
     }
     if (r->n < 0) {
         S.rd_state = RD_FAILED;
@@ -6395,7 +6418,8 @@ static int pod_poll(void)
     S.pod_search = r;
     S.pod_nf = r == 1 ? n : 0;
     level_t *l = &S.stack[S.depth - 1];
-    if (l->kind == L_POD_SEARCH && l->sel == 0 && S.pod_nf > 0) l->sel = 1;
+    if (l->kind == L_POD_SEARCH && S.find_jump && l->sel == 0 && S.pod_nf > 0) l->sel = 1;   /* (asked for: not while typing) */
+    if (l->kind == L_POD_SEARCH) S.find_jump = 0;
     if (l->kind == L_POD_SEARCH) render(R_ANIMATE);
     return 0;
 }
@@ -7148,6 +7172,7 @@ static void setting_ok(setting_t st)
         push_ui(L_HOME_EDIT, "Home screen items", 0);
         ui_toast("<Play> shows or hides. <Menu>: Move", 2500);
         break;
+    case ST_WRAP: setting_flip("display.wrap", UI_WRAP_DEFAULT); break;
     case ST_ALBUM_ARTISTS:
         settings_set_int("display.album_artists", !album_artists_on());
         library_set_album_artists(S.lib, album_artists_on());
@@ -7237,7 +7262,8 @@ static struct {
     int cur, editing;
     int zone, zone0;                   /* the zone shown, and as it was (clock.tz) */
     int typed;                         /* a field of the date or time changed */
-    lv_obj_t *field[DT_FIELDS], *val[DT_FIELDS], *zfield, *zlbl, *offs, *up, *down, *hint;
+    lv_obj_t *field[DT_FIELDS], *val[DT_FIELDS], *zfield, *zlbl, *offs, *up, *down, *hint, *title;
+    int asking;                        /* opened to ask for the zone (ui_ask_time_zone): Play or Back leaves */
 } CK;
 
 /* The time zone times are shown in (About > Clock: clock.tz; UTC unless chosen) */
@@ -7311,7 +7337,8 @@ static void clock_update(void)
         lv_obj_align_to(CK.up, b, LV_ALIGN_OUT_TOP_MID, 0, -2);
         lv_obj_align_to(CK.down, b, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
     }
-    lv_label_set_text(CK.hint, tr(CK.editing ? "Turn to change, <Play> to keep it" : "Turn to choose, <Play> to change. <Back> when done"));
+    lv_label_set_text(CK.hint, tr(CK.asking ? "Turn to your time zone, <Play> to keep it. <Back>: not now"
+                                  : CK.editing ? "Turn to change, <Play> to keep it" : "Turn to choose, <Play> to change. <Back> when done"));
 }
 
 static void clock_open(void)
@@ -7324,10 +7351,11 @@ static void clock_open(void)
     const theme_t *t = T();
     int radius = t->corner == THEME_CORNER_ROUND ? (t->radius < 8 ? t->radius : 8) : 0;
     S.clk_ov = overlay_new();
-    lv_obj_t *title = lv_label_create(S.clk_ov);
+    lv_obj_t *title = CK.title = lv_label_create(S.clk_ov);
     style_label(title, S.f->title, t->text);
     lv_label_set_text(title, tr("Date and time"));
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 10);
+    CK.asking = 0;
     CK.offs = lv_label_create(S.clk_ov);                 /* the zone's offset: UTC+1 */
     style_label(CK.offs, S.f->meta, t->text_muted);
     lv_obj_set_width(CK.offs, UI_W);
@@ -7435,11 +7463,12 @@ static int clock_key(ui_key_t k)
         break;
     }
     case UI_KEY_OK:
+        if (CK.asking) { clock_leave(); return 1; }   /* (asked: the zone kept, and done) */
         CK.editing = !CK.editing;
         break;
     case UI_KEY_BACK:
     case UI_KEY_BACK_LONG:
-        if (CK.editing) {
+        if (CK.editing && !CK.asking) {
             CK.editing = 0;                            /* (kept, as Play) */
             break;
         }
@@ -7545,7 +7574,7 @@ static void open_selected(void)
         case RD_MENU_SEARCH:
             if (stack_full()) break;
             entry_empty();
-            S.ok_added = 0;
+            S.find_jump = 0;
             push_ui(L_RDIR_SEARCH, "Search by name", 0);
             rd_free_list();
             break;
@@ -7896,7 +7925,7 @@ static void open_selected(void)
         if (l->sel == 0) {                        /* Find podcasts */
             if (stack_full()) break;
             entry_empty();
-            S.ok_added = 0;
+            S.find_jump = 0;                      /* (one still under way: its answer doesn't move the selection) */
             if (S.pod_search != 0) { S.pod_search = -1; S.pod_nf = 0; }
             push_ui(L_POD_SEARCH, "Find podcasts", 0);
         } else if (l->sel - 1 < S.pod_n) {
@@ -7997,6 +8026,20 @@ static int wheel_step(int n)
     return S.wheel_streak < 6 ? 1 : S.wheel_streak < 16 ? 3 : S.wheel_streak < 30 ? 8 : 20;
 }
 
+/* A list that goes round (display.wrap): the library's own lists as Home opens them */
+static int wraps(const level_t *l)
+{
+    if (!settings_get_int("display.wrap", UI_WRAP_DEFAULT) || S.depth != 2 || l != &S.stack[1] || S.stack[0].kind != L_HOME)
+        return 0;
+    switch (l->kind) {
+    case L_ALBUMS: case L_ARTISTS: case L_ALBUM_ARTISTS: case L_SONGS: case L_PLAYLISTS: case L_GENRES:
+    case L_COMPOSERS: case L_YEARS: case L_FOLDER: case L_FAVOURITES: case L_RECENT_ADDED:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static int alphabetical(list_kind_t k)
 {
     return k == L_ALBUMS || k == L_ARTISTS || k == L_ALBUM_ARTISTS || k == L_SONGS || k == L_PLAYLISTS ||
@@ -8017,13 +8060,11 @@ static int row_initial(const level_t *l, int i)
     char main[256], meta[32];
     int playing;
     list_item(l, i, main, sizeof main, meta, sizeof meta, &playing);
-    const char *p = main;     /* as the library sorts: leading punctuation, then "the ", skipped */
-    while (*p && (unsigned char)*p < 0x80 && !isalnum((unsigned char)*p)) p++;
-    if (!*p) p = main;
-    if (l->kind != L_SONGS && l->kind != L_FAVOURITES && !strncasecmp(p, "the ", 4)) p += 4;
-    char fold[8];
-    path_loose_key(p, 1 << 30, fold, sizeof fold);     /* first letter, accents folded */
-    return fold[0] >= 'a' && fold[0] <= 'z' ? fold[0] - 'a' + 1 : 0;
+    /* as the library sorts it (punctuation, "the " but for songs, accents: Łona under L), so the
+     * letter agrees with the order and the rows under one letter are together */
+    char key[16];
+    library_sort_key(main, l->kind != L_SONGS && l->kind != L_FAVOURITES, key, sizeof key);
+    return key[0] >= 'a' && key[0] <= 'z' ? key[0] - 'a' + 1 : 0;
 }
 
 /* The first row of the letter row i is under, and the first of the next
@@ -8265,6 +8306,123 @@ static int rename_same(void)
     return same;
 }
 
+/* ---------- typing: finished, and the searches that come by themselves ----------
+ * Typing is finished with <Menu>, or the word at the wheel's end (Results,
+ * Search, Join, Done); <Play> always types the wheel's letter. (Twice <Play>
+ * quickly finished it before 2026-11-28: it took out the letter the first press
+ * typed, so a doubled letter typed quickly, the "ss" of a password, was
+ * lost, and the network was joined with the rest.) A password is finished
+ * at the wheel's end only: <Menu> there goes through a, A, 0 and !. */
+
+#define FIND_LIVE_MS 1000   /* Find stations, Find podcasts: searched this long after the last letter */
+
+/* What the directory has for what's typed now: 0 nothing asked (or it
+ * failed), 1 asked and still coming, 2 found some, 3 found none */
+static int find_has(void)
+{
+    if (S.stack[S.depth - 1].kind == L_RDIR_SEARCH) {
+        if (S.rd_q.by != RDIR_NAME || strcmp(S.rd_q.arg, S.entry)) return 0;
+        if (S.rd_job == RD_JOB_LIST && S.rd_job_depth == S.depth) return 1;
+        return S.rd_n > 0 ? 2 : S.rd_n == 0 && S.rd_state != RD_FAILED ? 3 : 0;
+    }
+    if (strcmp(S.pod_asked, S.entry)) return 0;
+    return S.pod_search == 0 ? 1 : S.pod_search == 1 ? (S.pod_nf > 0 ? 2 : 3) : 0;
+}
+
+/* Ask the directory for what's typed. jump: its answer takes the selection
+ * to the first one found (asked for); else the typing stays where it is. */
+static void find_ask(level_t *l, int jump)
+{
+    S.find_jump = jump;
+    if (l->kind == L_RDIR_SEARCH) {                /* the stations come in later */
+        S.rd_q = (rdir_query_t){.by = RDIR_NAME};
+        snprintf(S.rd_q.arg, sizeof S.rd_q.arg, "%s", S.entry);
+        rd_free_list();
+        rd_ask(&S.rd_q);
+        if (jump && S.rd_state == RD_FAILED) l->sel = 1;   /* (why, on the line below) */
+    } else {
+        S.pod_asked[0] = '\0';
+        pod_search_run();
+        if (S.pod_search == 0) snprintf(S.pod_asked, sizeof S.pod_asked, "%s", S.entry);
+    }
+}
+
+static void find_live(lv_timer_t *t)
+{
+    (void)t;
+    S.find_timer = NULL;                           /* (once: LVGL deletes it) */
+    level_t *l = &S.stack[S.depth - 1];
+    char why[96];
+    /* only while typing, and only with Wi-Fi connected: never "Turn on Wi-Fi?" between two letters */
+    if (S.now_playing_view || (l->kind != L_RDIR_SEARCH && l->kind != L_POD_SEARCH) || !typing_on(l) || !S.entry[0] ||
+        find_has() || !rd_ready(why, sizeof why))
+        return;
+    find_ask(l, 0);
+    render(R_CONTENT);
+}
+
+/* A letter typed or deleted: Find stations and Find podcasts search again a
+ * moment after the last one (nothing typed: what was found goes) */
+static void find_soon(level_t *l)
+{
+    if (l->kind != L_RDIR_SEARCH && l->kind != L_POD_SEARCH) return;
+    if (S.entry[0]) {
+        popup_arm(&S.find_timer, find_live, FIND_LIVE_MS);
+        return;
+    }
+    if (S.find_timer) lv_timer_delete(S.find_timer);
+    S.find_timer = NULL;
+    S.find_jump = 0;
+    if (l->kind == L_RDIR_SEARCH) {
+        rd_stop();
+        rd_free_list();
+    } else if (S.pod_search != -1) {
+        S.pod_search = -1;                         /* (one under way: its answer isn't taken) */
+        S.pod_nf = 0;
+    }
+}
+
+/* Typing finished: Search goes to its results, Find stations and Find
+ * podcasts search (or go to what came while typing), a password joins, a
+ * name is saved */
+static void entry_finish(level_t *l)
+{
+    if (S.find_timer) lv_timer_delete(S.find_timer);
+    S.find_timer = NULL;
+    if (l->kind == L_SEARCH) {
+        if (list_count(l) > 1) l->sel = 1;
+    } else if (l->kind == L_RDIR_SEARCH || l->kind == L_POD_SEARCH) {
+        if (!S.entry[0]) { ui_toast("Type a name first", 1500); return; }
+        int has = find_has();
+        if (has == 2) l->sel = 1;                  /* (found while typing) */
+        else if (has == 1) S.find_jump = 1;        /* (on its way: the selection goes to it when it comes) */
+        else find_ask(l, 1);
+    } else if (l->kind == L_WIFI_PASS) {
+        if (strlen(S.entry) < 8) { ui_toast("At least 8 characters", 1500); return; }
+        if (S.hooks.wifi_do) S.hooks.wifi_do(UI_WIFI_CONNECT, S.wifi_pass_ssid, S.entry);
+        memset(S.entry, 0, sizeof S.entry);
+        S.entry_back = 0;
+        pop();
+        ui_toast("Joining...", 1500);
+    } else if (S.rename_theme) {                   /* the theme editor's name */
+        if (!S.entry[0]) { ui_toast("Type a name first", 1500); return; }
+        snprintf(S.the.name, sizeof S.the.name, "%s", S.entry);
+        S.the_dirty = 1;
+        pop();
+        level_t *up = &S.stack[S.depth - 1];
+        if (up->kind == L_THEME_EDIT) snprintf(up->title, sizeof up->title, "%s", S.the.name);
+    } else if (rename_same()) {
+        pop();                                     /* (a long name, not changed: it stays whole) */
+    } else if (S.entry[0] && library_playlist_rename(S.lib, S.rename_id, S.entry) == 0) {
+        pop();
+        level_t *up = &S.stack[S.depth - 1];       /* show the new name */
+        if (up->kind == L_PLAYLISTS) playlists_load(up);
+        ui_toast("Playlist renamed", 1500);
+    } else {
+        ui_toast(S.entry[0] ? "Can't rename the playlist" : "Type a name first", 1500);
+    }
+}
+
 void ui_key(ui_key_t k)
 {
     long t0 = ui_timing() ? (long)clock_us() : 0;
@@ -8285,6 +8443,11 @@ void ui_media_key(ui_key_t k)
 
 static void key_do(ui_key_t k)
 {
+    /* a toast held until <Back>: <Back> puts it away, and does nothing else */
+    if (S.toast_held && k == UI_KEY_BACK) {
+        toast_hide(NULL);
+        return;
+    }
     int had_help = S.help_shown;
     help_hide();
     /* (a media key with the screen off: no text set scrolling, which went on
@@ -8308,7 +8471,6 @@ static void key_do(ui_key_t k)
         int len = (int)strlen(S.entry);
         if (k == UI_KEY_PREV && cur > 0) S.entry_back = len - entry_before(S.entry, cur);
         if (k == UI_KEY_NEXT && S.entry_back > 0) S.entry_back = len - entry_after(S.entry, cur);
-        S.ok_added = 0;
         render(R_CONTENT);
         return;
     }
@@ -8322,8 +8484,12 @@ static void key_do(ui_key_t k)
             int g = 0, ng = (int)(sizeof PASS_GROUPS / sizeof PASS_GROUPS[0]);
             while (g < ng && PASS_GROUPS[g] <= S.entry_ch) g++;
             S.entry_ch = PASS_GROUPS[g % ng];
-            S.ok_added = 0;
             render(R_CONTENT);
+            return;
+        }
+        if (!S.now_playing_view && typing_on(l)) {      /* typing: finished (Results, Search, Done) */
+            entry_finish(l);
+            render(R_ANIMATE);
             return;
         }
         if (!S.now_playing_view && (l->kind == L_CONTEXT || l->kind == L_QUICK)) pop();
@@ -8413,55 +8579,11 @@ static void key_do(ui_key_t k)
         size_t len = strlen(S.entry);
         size_t cur = (size_t)entry_cur();          /* letters go in, and Back takes one out, here */
         switch (k) {
-        case UI_KEY_UP: S.entry_ch = (S.entry_ch + nl) % (nl + 1); S.ok_added = 0; break;
-        case UI_KEY_DOWN: S.entry_ch = (S.entry_ch + 1) % (nl + 1); S.ok_added = 0; break;
-        case UI_KEY_OK: {
-            /* a double-click: undo the letter the first click added, then Results / Done */
-            int dbl = S.ok_added && len && lv_tick_elaps(S.ok_tick) < DOUBLE_CLICK_MS;
-            S.ok_added = 0;
-            if (dbl && cur > 0) {                    /* (the one just added: before the cursor) */
-                memmove(S.entry + cur - 1, S.entry + cur, len - cur + 1);
-                len--;
-                cur--;
-                if (l->kind == L_SEARCH) search_run();
-                n = list_count(l);
-            }
-            if (dbl || S.entry_ch == nl) {               /* Results / Done / Join / Search */
-                if (l->kind == L_SEARCH) { if (n > 1) l->sel = 1; }
-                else if (l->kind == L_RDIR_SEARCH) {      /* asks the directory: the stations come in later */
-                    if (!S.entry[0]) { ui_toast("Type a name first", 1500); break; }
-                    S.rd_q = (rdir_query_t){.by = RDIR_NAME};
-                    snprintf(S.rd_q.arg, sizeof S.rd_q.arg, "%s", S.entry);
-                    rd_free_list();
-                    rd_ask(&S.rd_q);
-                    if (S.rd_state == RD_FAILED) l->sel = 1;   /* (why, on the line below) */
-                }
-                else if (l->kind == L_POD_SEARCH) pod_search_run();
-                else if (l->kind == L_WIFI_PASS) {
-                    if (strlen(S.entry) < 8) { ui_toast("At least 8 characters", 1500); break; }
-                    if (S.hooks.wifi_do) S.hooks.wifi_do(UI_WIFI_CONNECT, S.wifi_pass_ssid, S.entry);
-                    memset(S.entry, 0, sizeof S.entry);
-                    S.entry_back = 0;
-                    pop();
-                    ui_toast("Joining...", 1500);
-                }
-                else if (S.rename_theme) {                /* the theme editor's name */
-                    if (!S.entry[0]) { ui_toast("Type a name first", 1500); break; }
-                    snprintf(S.the.name, sizeof S.the.name, "%s", S.entry);
-                    S.the_dirty = 1;
-                    pop();
-                    level_t *up = &S.stack[S.depth - 1];
-                    if (up->kind == L_THEME_EDIT) snprintf(up->title, sizeof up->title, "%s", S.the.name);
-                }
-                else if (rename_same()) pop();            /* (a long name, not changed: it stays whole) */
-                else if (S.entry[0] && library_playlist_rename(S.lib, S.rename_id, S.entry) == 0) {
-                    pop();
-                    level_t *up = &S.stack[S.depth - 1];   /* show the new name */
-                    if (up->kind == L_PLAYLISTS) playlists_load(up);
-                    ui_toast("Playlist renamed", 1500);
-                } else {
-                    ui_toast(S.entry[0] ? "Can't rename the playlist" : "Type a name first", 1500);
-                }
+        case UI_KEY_UP: S.entry_ch = (S.entry_ch + nl) % (nl + 1); break;
+        case UI_KEY_DOWN: S.entry_ch = (S.entry_ch + 1) % (nl + 1); break;
+        case UI_KEY_OK:
+            if (S.entry_ch == nl) {                       /* the wheel's end: Results / Search / Join / Done */
+                entry_finish(l);
             } else if (len + 1 < sizeof S.entry) {
                 char c = letters[S.entry_ch];
                 /* names: a capital at the start of each word */
@@ -8470,16 +8592,14 @@ static void key_do(ui_key_t k)
                 memmove(S.entry + cur + 1, S.entry + cur, len - cur + 1);
                 S.entry[cur] = c;
                 if (l->kind == L_SEARCH) search_run();
-                S.ok_added = 1;
-                S.ok_tick = lv_tick_get();
+                find_soon(l);
             }
             break;
-        }
         case UI_KEY_BACK:                                  /* delete the letter before the cursor; nothing typed: leave */
-            S.ok_added = 0;
             if (cur > 0) {
                 memmove(S.entry + entry_before(S.entry, (int)cur), S.entry + cur, len - cur + 1);
                 if (l->kind == L_SEARCH) search_run();
+                find_soon(l);
             } else if (!len) {
                 pop();
             }                                              /* (at the start of something typed: nothing to delete) */
@@ -8497,7 +8617,6 @@ static void key_do(ui_key_t k)
     if (is_typing_row(l, 0) && (k == UI_KEY_BACK || (k == UI_KEY_OK && l->sel == 0))) {
         if (k == UI_KEY_OK) {
             l->typed = 0;
-            S.ok_added = 0;                        /* (this <Play> isn't the first of two) */
         } else if (l->sel > 0) {
             l->sel = 0;
         } else {
@@ -8607,6 +8726,17 @@ static void key_do(ui_key_t k)
             if (step > 3) step = 3;
         }
         int sel = l->sel + (k == UI_KEY_DOWN ? step : -step);
+        /* The library's lists go round (display.wrap): a turn past the last row to the first,
+         * and back. Only those Home opens (Albums, Artists, Songs ...), not what they open (an
+         * artist's albums, an album's songs), nor Home, Settings and the menus. Only a step from
+         * the end itself, and only turning slowly: a fast turn (the clicks close together, or
+         * the letter showing) stops at the end, and a slow click after it goes on round. */
+        if (n > 1 && wraps(l) && S.wheel_streak == 0 && !(S.letter && !lv_obj_has_flag(S.letter, LV_OBJ_FLAG_HIDDEN)) &&
+            ((k == UI_KEY_DOWN && l->sel == n - 1) || (k == UI_KEY_UP && l->sel == 0))) {
+            l->sel = k == UI_KEY_DOWN ? 0 : n - 1;
+            S.wrapped = k == UI_KEY_DOWN ? 1 : -1;
+            break;
+        }
         l->sel = sel < 0 ? 0 : sel > n - 1 ? (n ? n - 1 : 0) : sel;
         if (step > 1 && !flow_on(l)) show_initial(l);
         break;
@@ -8676,12 +8806,41 @@ static void packs_tell(void)
     for (int i = 0; i < S.npacks; i++) absent += S.packs[i].state == UI_PACK_ABSENT;
     if (!absent) return;
     settings_set_int("packs.told", 1);
-    ui_toast("Some names need a language pack: Settings > Interface > Language packs", 6000);
+    /* (any screen's: a search's results, a station, lyrics, not only the
+     * library's names. Held until <Back>: it's long, and was gone before it
+     * was read: the owner's report) */
+    ui_toast("Some names on this screen need a language pack: Settings > Interface > Language packs. <Back> closes this.", 0);
+}
+
+/* The time zone, asked once: pending until nothing else is over the screen */
+static int g_tz_ask;
+
+void ui_ask_time_zone(void)
+{
+    if (settings_get("clock.tz", "")[0] || settings_get_int("clock.tz_asked", 0)) return;
+    g_tz_ask = 1;
+}
+
+static void tz_ask_now(void)
+{
+    if (!g_tz_ask || S.wn_ov || S.scan_ov || S.upd_ov || S.uni_ov || S.lyr_ov || S.clk_ov || S.asleep) return;
+    ui_scan_t p;                                   /* (a fresh install's first scan: after it) */
+    if (S.hooks.scan_progress && S.hooks.scan_progress(&p)) return;
+    g_tz_ask = 0;
+    settings_set_int("clock.tz_asked", 1);        /* (asked: never again, whatever the answer) */
+    settings_save();
+    clock_open();
+    CK.asking = 1;
+    CK.cur = CK_ZONE;                              /* on the zone, the wheel changing it */
+    CK.editing = 1;
+    lv_label_set_text(CK.title, tr("Your time zone"));
+    clock_update();
 }
 
 void ui_tick_1s(void)
 {
     packs_tell();
+    tz_ask_now();
     if (S.wifi_then.armed && lv_tick_elaps(S.wifi_then.at) >= 45000) wifi_then_run(0);   /* (no network joined, say) */
     list_kind_t k = S.stack[S.depth - 1].kind;
     if ((k == L_BATTERY || k == L_BAT_SPAN || k == L_BAT_HISTORY) && lv_tick_elaps(S.bat_at) >= 60000) battery_load();

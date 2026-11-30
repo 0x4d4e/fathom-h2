@@ -54,6 +54,7 @@ struct ui_fonts {
  * only what was changed: someone who never changed one gets a new default) */
 #define UI_COVERS_DEFAULT          1   /* display.covers: 1 Albums, 2 Songs, 3 both */
 #define UI_ALBUM_FLOW_DEFAULT      0   /* display.album_flow: albums as a cover flow (1 every list of them, 2 an artist's only) */
+#define UI_WRAP_DEFAULT            1   /* display.wrap: a list goes round, from its last row to its first and back */
 #define UI_DIM_DEFAULT             1   /* display.dim: dimmed 5 s before the screen goes off */
 #define UI_ON_CHARGING_DEFAULT     0   /* display.on_charging: the screen stays on while plugged in */
 #define UI_TRANSPORT_DEFAULT       0   /* sound.transport: the USB DAC's transport mode */
@@ -329,6 +330,10 @@ void ui_set_new_install(int on);
 /* A fresh install's welcome: the keys nobody would guess (also Settings >
  * About > Tips), shown over everything until Play or Back */
 void ui_show_welcome(void);
+/* The time zone asked for, once (clock.tz_asked): if none is set, the clock's screen on its
+ * zone, as soon as nothing else is over the screen (the welcome, What's new, a scan).
+ * A fresh install's first start and an update's call it. */
+void ui_ask_time_zone(void);
 /* The card has no Music folder (an empty library then says so, not just
  * that there's no music). */
 void ui_set_music_missing(int missing);

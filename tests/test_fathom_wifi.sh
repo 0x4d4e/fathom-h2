@@ -383,7 +383,7 @@ check "off: says so, and status agrees" '[ "$($T/fathom-wifi off 2>/dev/null)" =
 # 12. on: the chip's start, with stand-ins for the kernel's side (insmod, rmmod, dmesg, the
 # MMC host's bind and unbind, wlan0 appearing, /proc/buddyinfo) and for wpa_supplicant and udhcpc
 mkdir -p $T/net $T/vm $T/mmc; : > $T/fw/brcmfmac43430-sdio.bin
-printf '#!/bin/sh\necho "insmod $(basename $1)" >> %s/st/sys\necho "$(basename $1 .ko | tr - _) 16384 0" >> %s/modules\n' $T $T > $T/bin/insmod
+printf '#!/bin/sh\necho "insmod $(basename $1)" >> %s/st/sys\necho "insmod $(basename $1) $2" >> %s/st/insmod-args\necho "$(basename $1 .ko | tr - _) 16384 0" >> %s/modules\n' $T $T $T > $T/bin/insmod
 printf '#!/bin/sh\necho "rmmod $1" >> %s/st/sys\ngrep -v "^$1 " %s/modules > %s/modules.n; mv %s/modules.n %s/modules\n' $T $T $T $T $T > $T/bin/rmmod
 printf '#!/bin/sh\ncat %s/st/dmesg 2>/dev/null\n' $T > $T/bin/dmesg
 printf '#!/bin/sh\necho sync >> %s/st/sys\n' $T > $T/bin/sync
@@ -423,6 +423,7 @@ echo "$ROOMY" > $T/buddyinfo; fresh 0.7; : > $T/lat
 out=$($T/fathom-wifi on 2>$T/st/err); rc=$?; sleep 0.3
 check "on: started, nothing said on stderr" '[ "$out" = on ] && [ $rc = 0 ] && [ ! -s $T/st/err ]'
 check "on: the four modules loaded, in order" '[ "$(grep insmod $T/st/sys | tr "\n" " ")" = "insmod cfg80211.ko insmod brcmutil.ko insmod brcmfmac.ko insmod brcmfmac-wcc.ko " ]'
+check "on: cfg80211 keeps 40 networks; brcmfmac leaves the 4-way handshake to wpa_supplicant (FWSUP off)" 'grep -qx "insmod cfg80211.ko bss_entries_limit=40" $T/st/insmod-args && grep -qx "insmod brcmfmac.ko feature_disable=0x2000" $T/st/insmod-args && grep -qx "insmod brcmutil.ko " $T/st/insmod-args'
 check "on: room in memory: nothing synced, dropped or compacted" '! grep -q sync $T/st/sys && [ ! -s $T/vm/drop_caches ] && [ ! -s $T/vm/compact_memory ]'
 check "on: the chip powered once, never unpowered" '[ "$(cat $T/mmc/bind)" = 13460000.mmc ] && [ ! -e $T/mmc/unbind ]'
 check "on: wpa_supplicant and udhcpc running, the interface up" 'kill -0 $(cat $T/run/wpa.pid) && kill -0 $(cat $T/run/udhcpc.pid) && grep -q "ifconfig wlan0 up" $T/st/sys'

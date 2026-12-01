@@ -44,7 +44,7 @@ set(FATHOM_SRC_FFMPEG
 set(FATHOM_SRC_NET
   ${_r}/net/http.c ${_r}/net/json.c ${_r}/net/radiodir.c ${_r}/net/radioicon.c ${_r}/net/podcast.c
   ${_r}/net/podsync.c ${_r}/net/coverfind.c ${_r}/net/netclock.c ${_r}/net/sha256.c ${_r}/net/unzip.c
-  ${_r}/net/update.c ${_r}/net/packfetch.c ${_r}/net/lyricfind.c)
+  ${_r}/net/update.c ${_r}/net/packfetch.c ${_r}/net/lyricfind.c ${_r}/net/portal.c)
 
 set(FATHOM_SRC_ENGINE
   ${_r}/audio/engine.c ${_r}/audio/loudness.c ${_r}/audio/btconv.c ${_r}/audio/eq.c ${_r}/audio/tempo.c

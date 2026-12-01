@@ -1,0 +1,94 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] brcmfmac: report the status an AP refused a join with
+
+brcmfmac reported every join that failed as WLAN_STATUS_AUTH_TIMEOUT (16),
+whatever the firmware said: an AP that refused the H2's security, one that
+was full, and one that never answered all looked the same to wpa_supplicant
+("CTRL-EVENT-ASSOC-REJECT ... status_code=16"), and the player could only say
+"it didn't answer (too far away?)", to a user standing a metre from the
+router.
+
+The firmware sends an E_AUTH or E_ASSOC (E_REASSOC) event for each step of
+a join; when the AP refuses one, its status is BRCMF_E_STATUS_FAIL and its
+reason is the AP's 802.11 status code. Keep that while the join is under
+way, and report it as the join's status when the join fails; a join with no
+refusal (a timeout, no answer) is reported as AUTH_TIMEOUT as before.
+---
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -2437,6 +2437,7 @@
+ 	else
+ 		brcmf_dbg(TRACE, "Applied Vndr IEs for Assoc request\n");
+ 
++	profile->join_status = 0;
+ 	set_bit(BRCMF_VIF_STATUS_CONNECTING, &ifp->vif->sme_state);
+ 
+ 	if (chan) {
+@@ -6498,8 +6499,13 @@
+ 				  &ifp->vif->sme_state);
+ 			clear_bit(BRCMF_VIF_STATUS_ASSOC_SUCCESS,
+ 				  &ifp->vif->sme_state);
+-			conn_params.status = WLAN_STATUS_AUTH_TIMEOUT;
++			/* The AP's own answer when it refused (an E_AUTH or
++			 * E_ASSOC that failed), else a timeout as before */
++			conn_params.status = profile->join_status ?
++					     profile->join_status :
++					     WLAN_STATUS_AUTH_TIMEOUT;
+ 		}
++		profile->join_status = 0;
+ 		conn_params.links[0].bssid = profile->bssid;
+ 		conn_params.req_ie = conn_info->req_ie;
+ 		conn_params.req_ie_len = conn_info->req_ie_len;
+@@ -6559,7 +6565,29 @@
+ 	return 0;
+ }
+ 
++/* A step of a join (authentication, association) that the AP refused: its
++ * 802.11 status code (the event's reason), kept for the join's result. Without
++ * it every join that failed was reported as WLAN_STATUS_AUTH_TIMEOUT, a wrong
++ * security setting or a full AP looking the same as no answer at all.
++ */
+ static s32
++brcmf_notify_join_step(struct brcmf_if *ifp,
++		       const struct brcmf_event_msg *e, void *data)
++{
++	struct brcmf_cfg80211_profile *profile = &ifp->vif->profile;
++
++	if (!test_bit(BRCMF_VIF_STATUS_CONNECTING, &ifp->vif->sme_state))
++		return 0;
++	if (e->status == BRCMF_E_STATUS_FAIL && e->reason &&
++	    e->reason < 0xffff) {
++		brcmf_dbg(CONN, "event %d refused, status %u\n",
++			  e->event_code, e->reason);
++		profile->join_status = e->reason;
++	}
++	return 0;
++}
++
++static s32
+ brcmf_notify_connect_status(struct brcmf_if *ifp,
+ 			    const struct brcmf_event_msg *e, void *data)
+ {
+@@ -6791,6 +6819,12 @@
+ 			    brcmf_notify_mic_status);
+ 	brcmf_fweh_register(cfg->pub, BRCMF_E_SET_SSID,
+ 			    brcmf_notify_connect_status);
++	brcmf_fweh_register(cfg->pub, BRCMF_E_AUTH,
++			    brcmf_notify_join_step);
++	brcmf_fweh_register(cfg->pub, BRCMF_E_ASSOC,
++			    brcmf_notify_join_step);
++	brcmf_fweh_register(cfg->pub, BRCMF_E_REASSOC,
++			    brcmf_notify_join_step);
+ 	brcmf_fweh_register(cfg->pub, BRCMF_E_PFN_NET_FOUND,
+ 			    brcmf_notify_sched_scan_results);
+ 	brcmf_fweh_register(cfg->pub, BRCMF_E_IF,
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.h
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.h
+@@ -172,6 +172,7 @@
+ 	enum brcmf_profile_fwsup use_fwsup;
+ 	u16 use_fwauth;
+ 	bool is_ft;
++	u16 join_status;
+ };
+ 
+ /**

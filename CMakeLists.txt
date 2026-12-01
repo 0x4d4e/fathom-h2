@@ -205,6 +205,7 @@ fathom_test(fsafe LIBS fathom_core)
 fathom_test(settings LIBS fathom_core)
 fathom_test(lang LIBS fathom_core)
 fathom_test(dnscache SOURCES app/net/dnscache.c INCLUDES app LIBS pthread)
+fathom_test(portal SOURCES app/net/portal.c INCLUDES app)
 # The player's shared certificate bundle (app/net/tls_wrap.c): only where FFmpeg and mbedTLS
 # are installed and the linker has --wrap (GNU ld or lld on Linux, not macOS's ld)
 pkg_check_modules(MBEDTLS QUIET IMPORTED_TARGET mbedtls mbedx509 mbedcrypto)

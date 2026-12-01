@@ -243,6 +243,12 @@ that isn't in range is saved all the same, and joined when it is.
 The H2 sets its clock over Wi-Fi when it connects, since it has no clock that keeps
 running while it's off.
 
+Some networks (hotels, cafés, trains) want you to accept their terms in a web browser
+before anything works. The H2 has no browser, so it can join them but not get past that
+page: it says so, and Settings → Wi-Fi shows **Needs a sign-in**. A phone's hotspot works
+instead. (To tell, the H2 asks one page that Firefox asks for the same reason,
+detectportal.firefox.com, after each join.)
+
 ## Internet radio
 
 Home → Radio plays stations over Wi-Fi. Fathom comes with a few, and **Find stations**

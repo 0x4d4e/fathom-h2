@@ -18,10 +18,12 @@
 #include "core/lat.h"
 #include "core/clock.h"
 #include "core/thread.h"
+#include "net/portal.h"
 
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,6 +122,8 @@ static struct {
     int screen;          /* the screen is on (wifi_screen): the signal is worth asking for */
     char note[32];       /* shown where busy is while nothing's being done: "No address" (see NOADDR_MS) */
     int list_wanted;     /* Settings > Wi-Fi asked for the networks and hasn't had them (see LIST_WISH_MS) */
+    unsigned portal_gen; /* the network joined's check for a sign-in (see portal_start): the one current */
+    char portal_ssid[33];/* the network found to need a sign-in, "" none: "Needs a sign-in" while joined to it */
     uint32_t list_wanted_at;
 } W = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .screen = 1};
 
@@ -184,6 +188,67 @@ static int split_right(char *line, char **f, int n)
 /* fathom-wifi status, read. Returns 1 if anything the UI shows changed. */
 static void learn_country(void);
 
+/* A network that needs a sign-in in a browser (a captive portal, net/portal.h),
+ * looked for once a network is joined with an address: said once (a toast),
+ * and "Needs a sign-in" on the Wi-Fi row while joined to it. A check whose
+ * network has gone meanwhile (another join, Wi-Fi off) says nothing: each
+ * has its generation. No answer at all (no internet yet, or none) is asked
+ * again once, 10 s later: it says nothing about a portal. */
+#define PORTAL_TIMEOUT_MS 6000
+#define PORTAL_AGAIN_MS 10000
+static void *portal_run(void *arg)
+{
+    unsigned gen = (unsigned)(uintptr_t)arg;
+    thread_nice(10);
+    for (int i = 0; i < 2; i++) {
+        if (i) usleep(PORTAL_AGAIN_MS * 1000);
+        pthread_mutex_lock(&W.mu);
+        int current = gen == W.portal_gen && W.st.state == UI_WIFI_CONNECTED;
+        pthread_mutex_unlock(&W.mu);
+        if (!current) return NULL;
+        portal_t v = portal_check(PORTAL_TIMEOUT_MS);
+        if (v == PORTAL_UNKNOWN) continue;
+        char ssid[33] = "";
+        pthread_mutex_lock(&W.mu);
+        if (gen == W.portal_gen && W.st.state == UI_WIFI_CONNECTED && v == PORTAL_SIGNIN) {
+            snprintf(W.portal_ssid, sizeof W.portal_ssid, "%s", W.st.ssid);
+            snprintf(ssid, sizeof ssid, "%s", W.st.ssid);
+            changed_locked();
+        }
+        pthread_mutex_unlock(&W.mu);
+        if (v == PORTAL_OPEN) LAT("wifi: the internet answers (no sign-in)");
+        if (ssid[0]) {
+            fprintf(stderr, "wifi: this network needs a sign-in in a browser (a captive portal)\n");
+            say_name("%s needs a sign-in in a web browser, which the H2 doesn't have. A phone's hotspot works", ssid);
+        }
+        return NULL;
+    }
+    LAT("wifi: no answer from the internet (sign-in check)");
+    return NULL;
+}
+
+/* A network joined (or a new address): what was known of the last one's
+ * sign-in forgotten, and this one's looked for */
+static void portal_start(void)
+{
+    pthread_mutex_lock(&W.mu);
+    unsigned gen = ++W.portal_gen;
+    if (W.portal_ssid[0]) {
+        W.portal_ssid[0] = '\0';
+        changed_locked();
+    }
+    pthread_mutex_unlock(&W.mu);
+    thread_detached(portal_run, (void *)(uintptr_t)gen, 64 * 1024);
+}
+
+/* Joined a network, another one, or given another address (a new lease):
+ * its sign-in looked for. was: the snapshot so far. (under W.mu) */
+static int new_network(const ui_wifi_status_t *was, const ui_wifi_status_t *now)
+{
+    return now->state == UI_WIFI_CONNECTED && now->ip[0] &&
+           (was->state != UI_WIFI_CONNECTED || strcmp(was->ssid, now->ssid) || strcmp(was->ip, now->ip));
+}
+
 static int poll_status(void)
 {
     char out[256];
@@ -205,6 +270,7 @@ static int poll_status(void)
     st.dbm = *f[2] ? atoi(f[2]) : 0;
     pthread_mutex_lock(&W.mu);
     int changed = memcmp(&st, &W.st, sizeof st) != 0, learn = 0;
+    int anew = new_network(&W.st, &st);
     if (st.state != W.st.state) LAT("wifi: status %s", state);
     if (changed) {
         if (st.state == UI_WIFI_CONNECTED && W.st.state != UI_WIFI_CONNECTED) {
@@ -218,6 +284,7 @@ static int poll_status(void)
         changed_locked();
     }
     pthread_mutex_unlock(&W.mu);
+    if (anew) portal_start();
     if (learn) learn_country();
     return changed;
 }
@@ -439,11 +506,13 @@ static int poll_quick(int *changed)
     note_seen();
     pthread_mutex_lock(&W.mu);
     *changed = memcmp(&st, &W.st, sizeof st) != 0;
+    int anew = new_network(&W.st, &st);      /* (the same network: a new address only) */
     if (*changed) {
         W.st = st;
         changed_locked();
     }
     pthread_mutex_unlock(&W.mu);
+    if (anew) portal_start();
     return 1;
 }
 
@@ -963,7 +1032,9 @@ int wifi_ui_state(char *busy, size_t cap, ui_wifi_status_t *st)
 {
     pthread_mutex_lock(&W.mu);
     int on = W.on;
-    snprintf(busy, cap, "%s", W.busy[0] ? W.busy : W.note);   /* (the note is only shown: it holds nothing up) */
+    /* (the notes are only shown: they hold nothing up) */
+    int signin = W.portal_ssid[0] && W.st.state == UI_WIFI_CONNECTED && !strcmp(W.portal_ssid, W.st.ssid);
+    snprintf(busy, cap, "%s", W.busy[0] ? W.busy : W.note[0] ? W.note : signin ? "Needs a sign-in" : "");
     if (st) *st = W.st;
     pthread_mutex_unlock(&W.mu);
     return on;

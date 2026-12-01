@@ -374,9 +374,17 @@ on)
     # for (there's none): loaded first, it's found registered
     # cfg80211 keeps up to 1000 networks heard in scans, in memory the kernel
     # can't give back: 40 is plenty here (the one joined is never dropped)
+    # brcmfmac: the password's exchange (the 4-way handshake) done by
+    # wpa_supplicant, not by the chip's firmware (feature_disable=0x2000, its
+    # FWSUP). With the firmware's, every join that failed came back as one code
+    # (16): a wrong password said "it didn't answer", and wpa_supplicant never
+    # knew why (a user's router, full signal a metre away, 0.24.0 and 0.24.1).
+    # wpa_supplicant's own tells a wrong password apart, and handles what the
+    # firmware's may not (protected management frames, WPA2/WPA3 routers).
     loaded
     for m in cfg80211 brcmutil brcmfmac brcmfmac-wcc; do
-        opt=; [ $m = cfg80211 ] && opt=bss_entries_limit=40
+        opt=
+        case $m in cfg80211) opt=bss_entries_limit=40 ;; brcmfmac) opt=feature_disable=0x2000 ;; esac
         case $m in brcmfmac-wcc) mm=brcmfmac_wcc ;; *) mm=$m ;; esac   # (as the kernel names it)
         case "$mods" in *" $mm "*) continue ;; esac
         insmod $W/modules/$m.ko $opt || { say "can't load $m"; exit 1; }

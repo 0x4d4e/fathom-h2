@@ -117,8 +117,8 @@ int main(void)
     /* Folders: the top shows the two folders (as -id), then the loose song */
     CHECK(library_list(lib, LIB_FOLDER, 0, &l) == 3);
     CHECK(l.ids[0] < 0 && l.ids[1] < 0 && l.ids[2] > 0);
-    CHECK(!strcmp(row(lib, &l, 0, meta), "Ana Ruiz") && !strcmp(meta, "3 songs"));
-    CHECK(!strcmp(row(lib, &l, 1, meta), "Bach Works") && !strcmp(meta, "3 songs"));
+    CHECK(!strcmp(row(lib, &l, 0, meta), "Ana Ruiz") && !strcmp(meta, "3"));
+    CHECK(!strcmp(row(lib, &l, 1, meta), "Bach Works") && !strcmp(meta, "3"));
     CHECK(!strcmp(row(lib, &l, 2, NULL), "Loose Song"));
     CHECK(library_folder_name(lib, -l.ids[0], name, sizeof name) == 0 && !strcmp(name, "Ana Ruiz"));
     CHECK(library_folder_name(lib, 0, name, sizeof name) == 0 && !strcmp(name, "Folders"));
@@ -130,6 +130,34 @@ int main(void)
     library_list_free(&g);
     library_list_free(&f);
     library_list_free(&l);
+
+    /* Menu on a genre, a composer, a year, a folder: the songs under it, album
+     * by album (a folder's: its folders' too) */
+    {
+        lib_list_t s;
+        CHECK(library_list(lib, LIB_GENRES, 0, &l) == 2);
+        CHECK(library_group_tracks(lib, LIB_GENRES, l.ids[1], &s) == 3);              /* Jazz: First Light, then Second */
+        CHECK(!strcmp(row(lib, &s, 0, NULL), "Morning") && !strcmp(row(lib, &s, 1, NULL), "Noon") &&
+              !strcmp(row(lib, &s, 2, NULL), "Evening"));
+        library_list_free(&s);
+        library_list_free(&l);
+        CHECK(library_list(lib, LIB_COMPOSERS, 0, &l) == 2);
+        CHECK(library_group_tracks(lib, LIB_COMPOSERS, l.ids[1], &s) == 2);           /* Bach's two, not Anon's */
+        CHECK(!strcmp(row(lib, &s, 0, NULL), "Suite 1: Prelude"));
+        library_list_free(&s);
+        library_list_free(&l);
+        CHECK(library_group_tracks(lib, LIB_YEARS, 2019, &s) == 5);                    /* First Light, Suites */
+        CHECK(!strcmp(row(lib, &s, 0, NULL), "Morning") && !strcmp(row(lib, &s, 2, NULL), "Suite 1: Prelude"));
+        library_list_free(&s);
+        CHECK(library_list(lib, LIB_FOLDER, 0, &l) == 3);
+        CHECK(library_group_tracks(lib, LIB_FOLDER, -l.ids[0], &s) == 3);             /* Ana Ruiz: both folders in it */
+        CHECK(!strcmp(row(lib, &s, 0, NULL), "Morning") && !strcmp(row(lib, &s, 2, NULL), "Evening"));
+        library_list_free(&s);
+        CHECK(library_group_tracks(lib, LIB_FOLDER, 0, &s) == N);                      /* the top: everything */
+        library_list_free(&s);
+        library_list_free(&l);
+        CHECK(library_group_tracks(lib, LIB_SONGS, 0, &s) == -1);
+    }
 
     /* A rescan with nothing changed keeps the same ids (open lists stay right) */
     CHECK(library_list(lib, LIB_GENRES, 0, &l) == 2);

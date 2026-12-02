@@ -39,3 +39,25 @@ NO_PRECISION_B(j16init_d_diff_controller)
 NO_PRECISION(j16init_upsampler)
 NO_PRECISION(j16init_color_deconverter)
 NO_PRECISION(j16init_lossless_decompressor)
+
+/*
+ * The same for three 8-bit parts artdec.c never asks for: the merged
+ * upsampler (only with do_fancy_upsampling off), colour quantizing (only with
+ * quantize_colors on) and the float IDCT (only with JDCT_FLOAT; artdec.c uses
+ * JDCT_IFAST). 22 KB of code. Each fails as an unsupported setting would.
+ */
+#define NOT_USED(name) \
+    void name(j_decompress_ptr cinfo); \
+    void name(j_decompress_ptr cinfo) { ERREXIT(cinfo, JERR_NOT_COMPILED); }
+NOT_USED(jinit_merged_upsampler)
+NOT_USED(jinit_1pass_quantizer)
+NOT_USED(jinit_2pass_quantizer)
+/* Called per block through a method pointer set up in jddctmgr.c. */
+void jpeg_idct_float(j_decompress_ptr cinfo, jpeg_component_info *compptr, JCOEFPTR coef,
+                     JSAMPARRAY out, JDIMENSION col);
+void jpeg_idct_float(j_decompress_ptr cinfo, jpeg_component_info *compptr, JCOEFPTR coef,
+                     JSAMPARRAY out, JDIMENSION col)
+{
+    (void)compptr; (void)coef; (void)out; (void)col;
+    ERREXIT(cinfo, JERR_NOT_COMPILED);
+}

@@ -69,6 +69,5 @@ const char *wifictry_pick(const wifictry_t *t)
         }
     }
     if (best < 0) return NULL;
-    if (t->n == 1) return t->c[best].cc;              /* (no other heard: one router is enough) */
     return t->c[best].votes >= 2 && t->c[best].votes > second ? t->c[best].cc : NULL;
 }

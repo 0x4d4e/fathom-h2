@@ -19,5 +19,7 @@ void radiometa_want_art(const char *url);
 /* The cover changed since the last call: 1 with px (size*size RGB565) filled,
  * 0 if there's none to show (no URL, or it couldn't be fetched), -1 = no change. */
 int  radiometa_take_art(uint16_t *px, int size);
+/* Whether radiometa_take_art has a change to give (1), without taking it. */
+int  radiometa_art_pending(void);
 
 #endif

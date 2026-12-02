@@ -38,6 +38,23 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
 endif()
 # Each function in its own section, so the link keeps only those used (--gc-sections)
 target_compile_options(lvgl PRIVATE -ffunction-sections -fdata-sections ${FATHOM_EXE_CODE})
+# LVGL in the player's link-time optimisation too: its many small getters
+# (lv_obj_get_style_*, lv_area_*) inlined into the code that calls them across
+# files. CMake then archives it with gcc-ar, which the LTO objects need.
+set_property(TARGET lvgl PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+# No stack protector where nothing from outside is parsed (the review's
+# decision 7, 2026-12-01; review-player-size.md 12): LVGL's widgets, drawing and
+# lists (fewer instructions in its hottest getters), and the player's SQLite
+# (external.mk). Kept where LVGL reads a file: its image and font loaders
+# (src/libs: tiny_ttf for the themes' and language packs' fonts) and its binary
+# font loader. (Buildroot's -fstack-protector-strong comes first in the
+# compiler's arguments, so -fno-stack-protector here wins, and a file's own
+# options come after the target's.)
+target_compile_options(lvgl PRIVATE -fno-stack-protector)
+file(GLOB_RECURSE FATHOM_LVGL_READERS ${lvgl_SOURCE_DIR}/src/libs/*.c)
+list(APPEND FATHOM_LVGL_READERS ${lvgl_SOURCE_DIR}/src/font/lv_binfont_loader.c)
+set_source_files_properties(${FATHOM_LVGL_READERS} TARGET_DIRECTORY lvgl
+                            PROPERTIES COMPILE_OPTIONS -fstack-protector-strong)
 
 find_package(PkgConfig REQUIRED)
 # vorbisidec: Tremor, the integer Vorbis decoder (app/audio/vorbis.c)
@@ -70,6 +87,13 @@ add_executable(fathom-player
   ${FATHOM_SRC_UI_BASE}
   ${FATHOM_SRC_UI})
 target_include_directories(fathom-player PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${ROOT}/app ${ROOT}/third_party ${DEPS_STATIC_INCLUDE_DIRS})
+# The interface's screens without the stack protector too (decision 7): they
+# handle no bytes from outside themselves (tags, playlists, feeds and themes
+# come parsed by the library, net/ and theme.c/layout.c, which keep it). Not
+# fonts.c (it reads a font's tables) or assets.c (it loads the theme's files).
+set(FATHOM_UI_NO_SSP ${FATHOM_SRC_UI})
+list(FILTER FATHOM_UI_NO_SSP EXCLUDE REGEX "/(fonts|assets)\\.c$")
+set_source_files_properties(${FATHOM_UI_NO_SSP} PROPERTIES COMPILE_OPTIONS -fno-stack-protector)
 # 32 MiB of RAM: JPEG covers decode pre-scaled (libjpeg); PNGs are capped; small SQLite cache.
 # The version shown in Settings > About: git describe of the tree being built.
 execute_process(COMMAND git -C ${ROOT} describe --always --dirty
@@ -106,7 +130,12 @@ set_property(SOURCE main.c early.c output.c usbmode.c clockset.c updates.c radio
   ${ROOT}/app/library/lyrics.c
   ${ROOT}/app/player/player.c ${ROOT}/app/player/radio.c ${ROOT}/app/player/rfmeta.c
   ${ROOT}/app/ui/theme.c ${ROOT}/app/ui/fonts.c ${ROOT}/app/ui/assets.c ${ROOT}/app/ui/ui.c
-  ${ROOT}/app/ui/ui_graphs.c ${ROOT}/app/ui/ui_lyrics.c
+  ${ROOT}/app/ui/ui_graphs.c ${ROOT}/app/ui/ui_lyrics.c ${ROOT}/app/ui/layout.c
+  ${ROOT}/app/ui/ui_covers.c ${ROOT}/app/ui/ui_rows.c ${ROOT}/app/ui/ui_home.c
+  ${ROOT}/app/ui/ui_flow.c ${ROOT}/app/ui/ui_coverfind.c ${ROOT}/app/ui/ui_eq.c
+  ${ROOT}/app/ui/ui_theme_edit.c ${ROOT}/app/ui/ui_radio.c ${ROOT}/app/ui/ui_podcasts.c
+  ${ROOT}/app/ui/ui_clock.c ${ROOT}/app/ui/ui_overlays.c ${ROOT}/app/ui/ui_typing.c
+  ${ROOT}/app/ui/ui_scroll.c ${ROOT}/app/ui/ui_context.c ${ROOT}/app/ui/ui_settings.c
   APPEND PROPERTY COMPILE_OPTIONS -Os)
 # Link-time optimisation of the player's own code (the libraries are plain
 # objects): calls across its files inlined or dropped, 22 KB less. Each file
@@ -136,6 +165,7 @@ add_executable(fathom-bitperfect
   ${ROOT}/tools/bitperfect/bp_play.c
   ${FATHOM_SRC_DECODE_TOOL}
   ${ROOT}/app/audio/engine.c
+  ${ROOT}/app/audio/meter.c
   ${ROOT}/app/audio/eq.c
   ${ROOT}/app/audio/tempo.c
   ${ROOT}/app/audio/crossfeed.c
@@ -224,7 +254,7 @@ target_link_options(fathom-hcitest PRIVATE -static)
 # dynamically linked with the card's libdbus (fathom/bt), started by fathom-bt.
 pkg_check_modules(DBUS QUIET dbus-1)
 if(DBUS_FOUND)
-  add_executable(fathom-avrcp avrcp.c)
+  add_executable(fathom-avrcp avrcp.c ${ROOT}/app/core/pods.c)
   target_include_directories(fathom-avrcp PRIVATE ${ROOT}/app)       # (core/clock.h)
   target_compile_options(fathom-avrcp PRIVATE -Wall -Wextra ${DBUS_CFLAGS})
   target_link_libraries(fathom-avrcp PRIVATE ${DBUS_LDFLAGS})

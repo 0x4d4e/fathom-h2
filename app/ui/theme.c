@@ -23,10 +23,20 @@ uint32_t theme_rgb565(uint32_t rgb)
     return (r << 16) | (g << 8) | b;
 }
 
+/* A channel's linear light: worked out once for the 256 values (pow() in software, the H2's
+ * build having no floating point unit, for every contrast of every theme at each start) */
 static double channel(uint32_t c8)
 {
-    double c = c8 / 255.0;
-    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+    static double lin[256];
+    static int ready;
+    if (!ready) {
+        for (int i = 0; i < 256; i++) {
+            double c = i / 255.0;
+            lin[i] = c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+        }
+        ready = 1;
+    }
+    return lin[c8 & 0xff];
 }
 
 static double luminance(uint32_t rgb)
@@ -76,6 +86,31 @@ static int pick(const char *v, const char *const *opts, int n)
     return -1;
 }
 
+const char *theme_folder(const theme_t *t)
+{
+    size_t n = strlen(t->file);
+    return t->dir[0] && (t->builtin || (n > 10 && !strcmp(t->file + n - 10, "/theme.ini"))) ? t->dir : NULL;
+}
+
+const char *const THEME_COLOR_NAMES[16] = {"bg", "surface", "text", "text_muted", "select_bg", "select_fg", "signal", "info",
+                                           "mode", "battery", "warning", "danger", "artist", "album", "chip_bg", "chip_fg"};
+
+uint32_t theme_color(const theme_t *t, int role)
+{
+    const uint32_t c[16] = {t->bg, t->surface, t->text, t->text_muted, t->select_bg, t->select_fg, t->signal, t->info,
+                            t->mode, t->battery, t->warning, t->danger, t->artist, t->album, t->chip_bg, t->chip_fg};
+    return role >= 0 && role < 16 ? c[role] : 0;
+}
+
+/* A whole number in lo..hi, written as one; -1 when not */
+static int whole(const char *v, int lo, int hi)
+{
+    if (!*v || strlen(v) > 4) return -1;
+    for (const char *s = v; *s; s++) if (*s < '0' || *s > '9') return -1;
+    int n = atoi(v);
+    return n < lo || n > hi ? -1 : n;
+}
+
 int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
 {
     if (err && errcap) err[0] = '\0';
@@ -83,6 +118,10 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
     t->dark = 1;
     t->radius = 10;
     strcpy(t->font, "atkinson");
+    t->popup.role_bg = t->popup.role_color = t->popup.role_border_color = -1;
+    t->popup.border = 2;
+    t->popup.radius = -1;
+    t->popup.pad = 14;
     uint32_t have = 0;   /* bitmask of required colours seen */
     enum { R_BG = 1, R_SURF = 2, R_TEXT = 4, R_MUTED = 8, R_SELBG = 16, R_SELFG = 32, R_SIG = 64 };
     int set_info = 0, set_mode = 0, set_batt = 0, set_warn = 0, set_danger = 0;
@@ -94,7 +133,10 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
     int lineno = 0, bad = 0;
     /* (a byte-order mark, as Notepad's "UTF-8" saves one: not part of the first line) */
     char *start = !strncmp(copy, "\xEF\xBB\xBF", 3) ? copy + 3 : copy;
-    for (char *save = NULL, *line = strtok_r(start, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+    /* (line by line, the empty ones counted: "line 12" is the file's twelfth) */
+    for (char *line = start, *next; line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = '\0';
         lineno++;
         char *semi = strchr(line, ';');
         if (semi) *semi = '\0';
@@ -155,6 +197,11 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
             if (!strcmp(k, "family")) snprintf(t->font, sizeof t->font, "%s", v);
             else if (!strcmp(k, "file")) snprintf(t->font_file, sizeof t->font_file, "%s", v);
             else if (!strcmp(k, "file_title")) snprintf(t->font_file_title, sizeof t->font_file_title, "%s", v);
+            else if (!strcmp(k, "extra")) snprintf(t->font_file_extra, sizeof t->font_file_extra, "%s", v);
+            else if (!strcmp(k, "small")) {           /* text under 15 px, chosen: not warned of */
+                if (!strcmp(v, "yes") || !strcmp(v, "no")) t->small_text = !strcmp(v, "yes");
+                else { errf(err, errcap, "line %d: [font] small = %s: yes or no\n", lineno, v); bad++; }
+            }
             else if (role >= 0) {
                 int px = atoi(v);
                 if (px < 6 || px > 64) { errf(err, errcap, "line %d: [font] %s = %s: a size from 6 to 64 px\n", lineno, k, v); bad++; }
@@ -162,7 +209,8 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
             } else {
                 t->unknown_keys++;
             }
-            if (strstr(t->font_file, "..") || strstr(t->font_file_title, "..") || t->font_file[0] == '/' || t->font_file_title[0] == '/') {
+            if (strstr(t->font_file, "..") || strstr(t->font_file_title, "..") || t->font_file[0] == '/' || t->font_file_title[0] == '/' ||
+                strstr(t->font_file_extra, "..") || t->font_file_extra[0] == '/') {
                 errf(err, errcap, "line %d: font files must be inside the theme's folder\n", lineno);
                 bad++;
             }
@@ -178,6 +226,42 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
                 bad++;
             } else {
                 snprintf(t->icon[which], sizeof t->icon[which], "%s", v);
+            }
+            continue;
+        }
+        if (!strcmp(section, "popup")) {
+            static const char *const faces[] = {"main", "extra"}, *const places[] = {"bottom", "middle", "top"};
+            int n;
+            t->popup.any = 1;
+            if (!strcmp(k, "bg") || !strcmp(k, "color") || !strcmp(k, "border_color")) {
+                int *has = k[0] == 'b' && k[1] == 'g' ? &t->popup.has_bg : k[0] == 'c' ? &t->popup.has_color : &t->popup.has_border_color;
+                int *role = k[0] == 'b' && k[1] == 'g' ? &t->popup.role_bg : k[0] == 'c' ? &t->popup.role_color : &t->popup.role_border_color;
+                uint32_t *rgb = k[0] == 'b' && k[1] == 'g' ? &t->popup.bg : k[0] == 'c' ? &t->popup.color : &t->popup.border_color;
+                int r = pick(v, THEME_COLOR_NAMES, 16);
+                if (r >= 0) { *role = r; *has = 1; }
+                else if (!parse_color(v, rgb)) { *role = -1; *has = 1; }
+                else { errf(err, errcap, "line %d: [popup] %s = %s: #RRGGBB or a colour of [color]\n", lineno, k, v); bad++; }
+            } else if (!strcmp(k, "border")) {
+                if ((n = whole(v, 0, 6)) < 0) { errf(err, errcap, "line %d: [popup] border = %s: 0 to 6 px\n", lineno, v); bad++; }
+                else t->popup.border = n;
+            } else if (!strcmp(k, "radius")) {
+                if (!strcmp(v, "pill")) t->popup.radius = THEME_POPUP_PILL;
+                else if ((n = whole(v, 0, 40)) < 0) { errf(err, errcap, "line %d: [popup] radius = %s: 0 to 40 px, or pill\n", lineno, v); bad++; }
+                else t->popup.radius = n;
+            } else if (!strcmp(k, "pad")) {
+                if ((n = whole(v, 0, 24)) < 0) { errf(err, errcap, "line %d: [popup] pad = %s: 0 to 24 px\n", lineno, v); bad++; }
+                else t->popup.pad = n;
+            } else if (!strcmp(k, "font")) {
+                if ((n = whole(v, 8, 40)) < 0) { errf(err, errcap, "line %d: [popup] font = %s: a size from 8 to 40 px\n", lineno, v); bad++; }
+                else t->popup.font_px = n;
+            } else if (!strcmp(k, "face")) {
+                if ((n = pick(v, faces, 2)) < 0) { errf(err, errcap, "line %d: [popup] face = %s: main or extra\n", lineno, v); bad++; }
+                else t->popup.face = n;
+            } else if (!strcmp(k, "place")) {
+                if ((n = pick(v, places, 3)) < 0) { errf(err, errcap, "line %d: [popup] place = %s: top, middle or bottom\n", lineno, v); bad++; }
+                else t->popup.place = n;
+            } else {
+                t->unknown_keys++;
             }
             continue;
         }
@@ -228,6 +312,10 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
     /* the format chip: a pale surface, or (stepped corners) a block of info colour */
     if (!set_chip_bg) t->chip_bg = t->corner == THEME_CORNER_STEPPED ? t->info : t->surface;
     if (!set_chip_fg) t->chip_fg = t->corner == THEME_CORNER_STEPPED ? t->select_fg : t->text;
+    /* [popup]'s colours named after [color]'s, which may come after it: now, with them all read */
+    if (t->popup.role_bg >= 0) t->popup.bg = theme_color(t, t->popup.role_bg);
+    if (t->popup.role_color >= 0) t->popup.color = theme_color(t, t->popup.role_color);
+    if (t->popup.role_border_color >= 0) t->popup.border_color = theme_color(t, t->popup.role_border_color);
     return bad ? -1 : 0;
 }
 
@@ -289,8 +377,16 @@ int theme_validate(const theme_t *t, char *err, size_t errcap)
             if (!strcmp(t->font, VETTED_FONTS[i])) vetted = 1;
         if (!vetted) { errf(err, errcap, "font %s is not a built-in family\n", t->font); fails++; }
     }
+    if (t->popup.has_bg || t->popup.has_color) {      /* [popup]'s words on its ground */
+        double c = theme_contrast(t->popup.has_color ? t->popup.color : t->text, t->popup.has_bg ? t->popup.bg : t->surface);
+        if (c < 4.5) { errf(err, errcap, "[popup] color on its bg: %.1f < 4.5\n", c); fails++; }
+    }
+    if (t->popup.face && (!t->font_file_extra[0] || !t->popup.font_px)) {
+        errf(err, errcap, "[popup] face = extra needs [font] extra and [popup] font (px)\n");
+        fails++;
+    }
     static const char *const roles[THEME_PX_N] = {"meta", "body", "sub", "title", "head"};
-    for (int r = 0; r < THEME_PX_N; r++)
+    for (int r = 0; r < THEME_PX_N && !t->small_text; r++)
         if (t->font_px[r] && t->font_px[r] < THEME_MIN_PX) {
             errf(err, errcap, "%s text is %d px, under %d px\n", roles[r], t->font_px[r], THEME_MIN_PX);
             fails++;
@@ -346,9 +442,11 @@ int theme_format(const theme_t *t, char *out, size_t cap)
     } else {
         put_text(&o, "family", t->font);
     }
+    if (t->font_file_extra[0]) put_text(&o, "extra", t->font_file_extra);
     static const char *const roles[THEME_PX_N] = {"meta", "body", "sub", "title", "head"};
     for (int r = 0; r < THEME_PX_N; r++)
         if (t->font_px[r]) put(&o, "%-8s = %d\n", roles[r], t->font_px[r]);
+    if (t->small_text) put(&o, "small    = yes\n");
     static const char *const cor[] = {"round", "stepped", "square"};
     put(&o, "\n[shape]\nselection = %s\ncorner    = %s\nradius    = %d\nshadow    = %s\nprogress  = %s\n"
             "cursor    = %s\nplaying   = %s\nmotion    = %s\n",
@@ -363,6 +461,25 @@ int theme_format(const theme_t *t, char *out, size_t cap)
             if (t->icon[i][0]) put_text(&o, THEME_ICON_KEYS[i], t->icon[i]);
     }
     put(&o, "\n[decor]\nicons = %s\n", t->icons_pixel ? "pixel" : "line");
+    if (t->popup.any) {                            /* (kept as the file had it) */
+        static const char *const places[] = {"bottom", "middle", "top"};
+        put(&o, "\n[popup]\n");
+        const struct { const char *k; int has, role; uint32_t rgb; } c[] = {
+            {"bg", t->popup.has_bg, t->popup.role_bg, t->popup.bg}, {"color", t->popup.has_color, t->popup.role_color, t->popup.color},
+            {"border_color", t->popup.has_border_color, t->popup.role_border_color, t->popup.border_color}};
+        for (int i = 0; i < 3; i++) {
+            if (!c[i].has) continue;
+            if (c[i].role >= 0) put(&o, "%-12s = %s\n", c[i].k, THEME_COLOR_NAMES[c[i].role]);
+            else put(&o, "%-12s = #%06X\n", c[i].k, (unsigned)(c[i].rgb & 0xFFFFFF));
+        }
+        put(&o, "border       = %d\n", t->popup.border);
+        if (t->popup.radius == THEME_POPUP_PILL) put(&o, "radius       = pill\n");
+        else if (t->popup.radius >= 0) put(&o, "radius       = %d\n", t->popup.radius);
+        put(&o, "pad          = %d\n", t->popup.pad);
+        if (t->popup.font_px) put(&o, "font         = %d\n", t->popup.font_px);
+        if (t->popup.face) put(&o, "face         = extra\n");
+        put(&o, "place        = %s\n", places[t->popup.place % 3]);
+    }
     return o.over ? -1 : (int)o.len;
 }
 

@@ -9,6 +9,7 @@
 #include "core/clock.h"
 #include "core/hash.h"
 #include "core/path.h"
+#include "core/rng.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -49,6 +51,7 @@ static const char *PRAGMAS =
     /* WAL with NORMAL: no flush to the card at every commit (a play count, a
      * favourite); a power cut can lose the last commits, never the database */
     "PRAGMA synchronous=NORMAL;"
+    LIB_WAL_LIMIT_PRAGMA
     "PRAGMA cache_size=" FATHOM_SQLITE_CACHE ";";
 
 /* The first schema; what came later is added by migrate(). */
@@ -76,6 +79,18 @@ static const char *SCHEMA =
     "CREATE TABLE IF NOT EXISTS playlist_items("
     " playlist_id INTEGER NOT NULL, pos INTEGER NOT NULL, track_id INTEGER NOT NULL,"
     " PRIMARY KEY(playlist_id, pos));"
+    /* favourite albums, artists and playlists (lib_fav_t), by what stays across rescans: an
+     * album's key, an artist's key, a playlist's path; and when (songs: tracks.favourite) */
+    "CREATE TABLE IF NOT EXISTS favs(kind INTEGER NOT NULL, key TEXT NOT NULL, added INTEGER,"
+    " PRIMARY KEY(kind, key)) WITHOUT ROWID;"
+    /* a playlist's entries not in the library when it was read: written back with it, not lost */
+    "CREATE TABLE IF NOT EXISTS playlist_missing("
+    " playlist_id INTEGER NOT NULL, pos INTEGER NOT NULL, path TEXT NOT NULL, info TEXT, secs INTEGER,"
+    " PRIMARY KEY(playlist_id, pos));"
+    /* the paths a song had before a scan found it moved or renamed (library_moves.c): a
+     * playlist file naming one finds it, and the saved queue's check of its songs */
+    "CREATE TABLE IF NOT EXISTS moved(path TEXT PRIMARY KEY, id INTEGER NOT NULL) WITHOUT ROWID;"
+    "CREATE INDEX IF NOT EXISTS moved_id ON moved(id);"
     "CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_id, disc, track);"
     "CREATE INDEX IF NOT EXISTS tracks_title ON tracks(title COLLATE NOCASE);"
 
@@ -164,6 +179,7 @@ int dir_of(const char *path, char *dir, size_t cap)
 
 static void sql_sortkey(sqlite3_context *ctx, int argc, sqlite3_value **argv);
 static int comp_merge(sqlite3 *db, int dups);
+static void sql_albumkey(sqlite3_context *ctx, int argc, sqlite3_value **argv);
 static int g_no_comp_merge;
 static void sql_various(sqlite3_context *ctx, int argc, sqlite3_value **argv);
 static void sql_artistkey(sqlite3_context *ctx, int argc, sqlite3_value **argv);
@@ -183,6 +199,10 @@ void library_set_upgrade_progress(void (*cb)(int done, int total, void *ctx), vo
     g_up_cb = cb;
     g_up_ctx = ctx;
 }
+
+static void (*g_before_upgrade)(int from);
+
+void library_set_before_upgrade(void (*fn)(int from)) { g_before_upgrade = fn; }
 
 static void up_tick(void)
 {
@@ -346,6 +366,23 @@ static void migrate(library_t *lib, int version)
         sqlite3_exec(lib->db, "COMMIT", NULL, NULL, NULL);
         up_tick();
     }
+    /* 11: a playlist's entries not in the library kept (playlist_missing, in SCHEMA): its file read
+     * again at the next scan to note them (until then, the player doesn't write over one that has some) */
+    if (version < 11) sqlite3_exec(lib->db, "UPDATE playlists SET mtime=0 WHERE nmissing>0", NULL, NULL, NULL);
+    /* 12: the compilation flag read (tags.h: a compilation's songs one album, "Various Artists"): the
+     * songs that may be one split by artist (no album artist of their own, or their artist's name
+     * there, on an album whose title another album has too) read again at the next scan, which
+     * the listing being as it was no longer settles. Not the whole library: with 50,000 songs,
+     * minutes of reading. A library 0.24.1 has had (its meta comp_read, at schema 10) has been read
+     * again already: not twice. */
+    if (version < 12 && db_int(lib->db, "SELECT value FROM meta WHERE key='comp_read'", 0, 0) != 1)
+        sqlite3_exec(lib->db,
+            "UPDATE tracks SET mtime=0 WHERE cue=0"
+            " AND (COALESCE(album_artist,'')='' OR album_artist=artist COLLATE NOCASE)"
+            " AND album_id IN (SELECT id FROM albums WHERE title COLLATE NOCASE IN"
+            " (SELECT title FROM albums WHERE COALESCE(title,'')<>'' GROUP BY title COLLATE NOCASE HAVING COUNT(*)>1));"
+            "DELETE FROM meta WHERE key='scan_sig'",
+            NULL, NULL, NULL);
     sqlite3_exec(lib->db, "PRAGMA user_version=" LIB_STR(LIB_SCHEMA_V), NULL, NULL, NULL);
 }
 
@@ -396,8 +433,10 @@ library_t *library_open(const char *db_path, const char *art_dir)
     sqlite3_create_function(lib->db, "songkey", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_sortkey, NULL, NULL);
     sqlite3_create_function(lib->db, "various", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_various, NULL, NULL);
     sqlite3_create_function(lib->db, "artistkey", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_artistkey, NULL, NULL);
+    sqlite3_create_function(lib->db, "albumkey", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_albumkey, NULL, NULL);
     int version = (int)db_int(lib->db, "PRAGMA user_version", 0, 0);
     if (version < LIB_SCHEMA_V) {
+        if (g_before_upgrade) g_before_upgrade(version);   /* (before anything of it is written) */
         if (sqlite3_exec(lib->db, SCHEMA, NULL, NULL, &err) != SQLITE_OK) {
             fprintf(stderr, "library: cannot open %s: %s\n", db_path, err ? err : sqlite3_errmsg(lib->db));
             sqlite3_free(err);
@@ -405,24 +444,8 @@ library_t *library_open(const char *db_path, const char *art_dir)
             return NULL;
         }
         migrate(lib, version);
+        if (version == 0) library_identity(lib);   /* (a new database: its identity with it) */
     }
-    /* 0.24.1: the compilation flag read (tags.h: a compilation's songs one album, "Various Artists"):
-     * once, the songs that may be one split by artist (no album artist of their own, or their
-     * artist's name there, on an album whose title another album has too) read again at the next
-     * scan, which the listing being as it was no longer settles. Not the whole library: with
-     * 50,000 songs, minutes of reading. (Noted in meta, not the schema's version: main's 12.) */
-    if (db_int(lib->db, "SELECT value FROM meta WHERE key='comp_read'", 0, 0) != 1 &&
-        sqlite3_exec(lib->db,
-            "BEGIN;"
-            "UPDATE tracks SET mtime=0 WHERE cue=0"
-            " AND (COALESCE(album_artist,'')='' OR album_artist=artist COLLATE NOCASE)"
-            " AND album_id IN (SELECT id FROM albums WHERE title COLLATE NOCASE IN"
-            " (SELECT title FROM albums WHERE COALESCE(title,'')<>'' GROUP BY title COLLATE NOCASE HAVING COUNT(*)>1));"
-            "DELETE FROM meta WHERE key='scan_sig';"
-            "INSERT OR REPLACE INTO meta(key, value) VALUES('comp_read', 1);"
-            "COMMIT",
-            NULL, NULL, NULL) != SQLITE_OK)
-        sqlite3_exec(lib->db, "ROLLBACK", NULL, NULL, NULL);
     bulk_end(lib);                                 /* (a first scan cut short left its indexes to build: before any list is asked for) */
     lib->row_album = prep(lib->db, "SELECT al.title, al.year, ar.name FROM albums al"
                                     " LEFT JOIN artists ar ON ar.id=al.artist_id WHERE al.id=?");
@@ -460,6 +483,28 @@ library_t *library_open(const char *db_path, const char *art_dir)
     return lib;
 }
 
+library_t *library_open_reader(const library_t *of)
+{
+    library_t *lib = calloc(1, sizeof *lib);
+    if (!lib) return NULL;
+    lib->reader = 1;
+    lib->art_fd[0] = lib->art_fd[1] = lib->tiny_fd = -1;
+    snprintf(lib->db_path, sizeof lib->db_path, "%s", of->db_path);
+    snprintf(lib->art_dir, sizeof lib->art_dir, "%s", of->art_dir);
+    if (sqlite3_open_v2(lib->db_path, &lib->db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        library_close(lib);
+        return NULL;
+    }
+    sqlite3_busy_timeout(lib->db, 10000);
+    /* (a small cache: it reads its tables through once, and its memory comes on top
+     * of the main connection's while a big Shuffle all's order is made) */
+    sqlite3_exec(lib->db, "PRAGMA cache_size=-64;", NULL, NULL, NULL);
+    static int strip_the = 1;                      /* (as library_open: in case a statement sorts by them) */
+    sqlite3_create_function(lib->db, "sortkey", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, &strip_the, sql_sortkey, NULL, NULL);
+    sqlite3_create_function(lib->db, "songkey", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_sortkey, NULL, NULL);
+    return lib;
+}
+
 void library_release_memory(library_t *lib)
 {
     if (lib) sqlite3_db_release_memory(lib->db);
@@ -468,9 +513,10 @@ void library_release_memory(library_t *lib)
 void library_close(library_t *lib)
 {
     if (!lib) return;
-    if (!lib->plays_conn) plays_release(lib);       /* (the plays given for later are in; their connection to this file goes) */
+    if (!lib->plays_conn && !lib->reader) plays_release(lib);   /* (the plays given for later are in; their connection to this file goes) */
     for (int i = 0; i < 2; i++)
         if (lib->art_fd[i] >= 0) close(lib->art_fd[i]);
+    if (lib->tiny_fd >= 0) close(lib->tiny_fd);
     sqlite3_finalize(lib->row_album);
     sqlite3_finalize(lib->row_artist);
     sqlite3_finalize(lib->row_genre);
@@ -1306,6 +1352,17 @@ static void sql_artistkey(sqlite3_context *ctx, int argc, sqlite3_value **argv)
     sqlite3_result_text(ctx, k, -1, SQLITE_TRANSIENT);
 }
 
+/* albumkey(artist, album_artist, album): the key the groups take an album by (keys.h) */
+static void sql_albumkey(sqlite3_context *ctx, int argc, sqlite3_value **argv)
+{
+    (void)argc;
+    const unsigned char *a = sqlite3_value_text(argv[0]), *aa = sqlite3_value_text(argv[1]),
+                        *t = sqlite3_value_text(argv[2]);
+    char k[1200];
+    key_album(a ? (const char *)a : "", aa ? (const char *)aa : "", t ? (const char *)t : "", k, sizeof k);
+    sqlite3_result_text(ctx, k, -1, SQLITE_TRANSIENT);
+}
+
 /* A compilation with no compilation flag and no album artist, its files kept
  * in a folder per artist (as Swinsian and iTunes leave them): each song's album
  * artist was its own artist, so one album per artist. Songs whose album artist
@@ -1317,7 +1374,11 @@ static void sql_artistkey(sqlite3_context *ctx, int argc, sqlite3_value **argv)
  * flag makes it (tags.c). Two albums of one title by different artists ("Greatest
  * Hits", each from track 1) number their tracks over each other, and stay
  * apart. Run before the groups are made from the songs; returns the songs
- * changed (their search written again with the groups), or -1. */
+ * changed (their search written again with the groups), or -1. An album marked
+ * as a favourite while split by artist stays one once merged (the review's
+ * decision 2, 2026-12-01): the compilation's key is marked too, with the date
+ * the first was; the old mark stays (an orphan unless the album splits again,
+ * when it's that album's again). */
 /* Only songs that can be part of one are looked at (with 50,000 songs, every
  * one was 7 s on the H2): those in temp.comp_ids (the scan's songs just
  * written, grouped or not yet) and the albums of their titles; with `dups`,
@@ -1345,15 +1406,23 @@ static int comp_merge(sqlite3 *db, int dups)
     sqlite3_free(sql);
     if (rc == SQLITE_OK)
         rc = sqlite3_exec(db,
-            "UPDATE tracks SET album_artist='Various Artists', search=NULL WHERE id IN"
-            " (SELECT id FROM temp.comp_s WHERE NOT various(COALESCE(aa,'')) AND album COLLATE NOCASE IN"
-            "  (SELECT album FROM temp.comp_s GROUP BY album COLLATE NOCASE"
-            "   HAVING COUNT(DISTINCT ak)>=2 AND MIN(track)>0 AND COUNT(*)=COUNT(DISTINCT n)"
-            "   AND COUNT(DISTINCT CASE WHEN year>0 THEN year END)<=1))",
+            "DROP TABLE IF EXISTS temp.comp_m;"
+            "CREATE TEMP TABLE comp_m(id INTEGER PRIMARY KEY);"
+            "INSERT INTO temp.comp_m SELECT id FROM temp.comp_s WHERE NOT various(COALESCE(aa,'')) AND album COLLATE NOCASE IN"
+            " (SELECT album FROM temp.comp_s GROUP BY album COLLATE NOCASE"
+            "  HAVING COUNT(DISTINCT ak)>=2 AND MIN(track)>0 AND COUNT(*)=COUNT(DISTINCT n)"
+            "  AND COUNT(DISTINCT CASE WHEN year>0 THEN year END)<=1);"
+            /* (the favourite albums among the songs' albums as they were: the compilation's key marked too) */
+            "INSERT OR IGNORE INTO favs(kind, key, added)"
+            " SELECT 1, albumkey('', 'Various Artists', m.album), MIN(f.added) FROM favs f JOIN"
+            "  (SELECT DISTINCT albumkey(artist, album_artist, album) AS k, album FROM tracks"
+            "   WHERE id IN (SELECT id FROM temp.comp_m)) m ON f.kind=1 AND f.key=m.k"
+            " GROUP BY albumkey('', 'Various Artists', m.album);"
+            "UPDATE tracks SET album_artist='Various Artists', search=NULL WHERE id IN (SELECT id FROM temp.comp_m)",
             NULL, NULL, NULL);
     int n = rc == SQLITE_OK ? sqlite3_changes(db) : -1;
-    sqlite3_exec(db, "DROP TABLE IF EXISTS temp.comp_t; DROP TABLE IF EXISTS temp.comp_s; DELETE FROM temp.comp_ids;",
-                 NULL, NULL, NULL);
+    sqlite3_exec(db, "DROP TABLE IF EXISTS temp.comp_t; DROP TABLE IF EXISTS temp.comp_s; DROP TABLE IF EXISTS temp.comp_m;"
+                 " DELETE FROM temp.comp_ids;", NULL, NULL, NULL);
     return n;
 }
 
@@ -2487,7 +2556,127 @@ static void art_open(library_t *lib)
         snprintf(path, sizeof path, "%s/%s", lib->art_dir, NAME[i]);
         lib->art_fd[i] = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     }
+    char path[1200];
+    snprintf(path, sizeof path, "%s/tiny.pack", lib->art_dir);
+    lib->tiny_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     lib->art_legacy = art_legacy_any(lib);
+}
+
+static int art_get_stored(library_t *lib, int64_t album_id, int size, uint16_t *px);
+
+/* ---------- covers' previews (tiny.pack) ----------
+ * Each album's list cover at 6x6 (LIB_TINY), in a file like the covers' own: a
+ * slot per album id, LIB_TINY_SLOT bytes (a head: TINY_MAGIC and a sum of the
+ * pixels, then the pixels). A list keeps the whole file in memory while it
+ * shows covers, and draws an album's preview, enlarged, while the wheel spins
+ * too fast for its cover to be read from the card. Written with each list
+ * cover (art_put), emptied with it (art_del); slot 0 says every cover the
+ * store had when it was made has one (library_tiny_build). */
+#define TINY_MAGIC 0x5459u                          /* "TY" */
+#define TINY_DONE  0x544E4401u                      /* slot 0: built from every cover there was */
+
+static uint16_t tiny_sum(const uint16_t *px)
+{
+    uint32_t h = fnv32(FNV32_START, px, LIB_TINY * LIB_TINY * 2);
+    return (uint16_t)(h ^ (h >> 16));
+}
+
+/* A 34 px cover to 6x6: each cell the mean of the pixels it covers */
+static void tiny_of(const uint16_t *small, uint16_t *t)
+{
+    for (int cy = 0; cy < LIB_TINY; cy++)
+        for (int cx = 0; cx < LIB_TINY; cx++) {
+            int x0 = cx * LIB_ART_SMALL / LIB_TINY, x1 = (cx + 1) * LIB_ART_SMALL / LIB_TINY;
+            int y0 = cy * LIB_ART_SMALL / LIB_TINY, y1 = (cy + 1) * LIB_ART_SMALL / LIB_TINY;
+            uint32_t r = 0, g = 0, b = 0, n = 0;
+            for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++) {
+                    uint16_t p = small[y * LIB_ART_SMALL + x];
+                    r += p >> 11; g += (p >> 5) & 63; b += p & 31; n++;
+                }
+            t[cy * LIB_TINY + cx] = (uint16_t)(((r / n) << 11) | ((g / n) << 5) | (b / n));
+        }
+}
+
+static void tiny_put(library_t *lib, int64_t album_id, const uint16_t *small)
+{
+    if (lib->tiny_fd < 0 || album_id <= 0 || (uint64_t)(album_id + 1) * LIB_TINY_SLOT > LIB_TINY_MAX_BYTES) return;   /* (the slot's end within it) */
+    unsigned char slot[LIB_TINY_SLOT];
+    uint16_t t[LIB_TINY * LIB_TINY];
+    tiny_of(small, t);
+    uint32_t head = TINY_MAGIC << 16 | tiny_sum(t);
+    memcpy(slot, &head, 4);
+    memcpy(slot + 4, t, sizeof t);
+    if (pwrite(lib->tiny_fd, slot, sizeof slot, (off_t)(album_id * LIB_TINY_SLOT)) != (ssize_t)sizeof slot) { /* (none: a plain square then) */ }
+}
+
+static void tiny_del(library_t *lib, int64_t album_id)
+{
+    static const unsigned char none[4];
+    struct stat st;
+    if (lib->tiny_fd >= 0 && album_id > 0 && fstat(lib->tiny_fd, &st) == 0 && st.st_size >= album_id * LIB_TINY_SLOT + 4)
+        if (pwrite(lib->tiny_fd, none, 4, (off_t)(album_id * LIB_TINY_SLOT)) != 4) { /* (stays: a wrong preview at worst, until the cover is read) */ }
+}
+
+int library_tiny_load(library_t *lib, unsigned char **buf, size_t *len)
+{
+    *buf = NULL;
+    *len = 0;
+    struct stat st;
+    if (!lib || lib->tiny_fd < 0 || fstat(lib->tiny_fd, &st) != 0) return -1;
+    if (st.st_size <= 0) return 1;                   /* (none made yet) */
+    /* (a file grown past the limit, as a slot's end once could: what fits, whole slots) */
+    size_t n = (uint64_t)st.st_size > LIB_TINY_MAX_BYTES ? LIB_TINY_MAX_BYTES / LIB_TINY_SLOT * LIB_TINY_SLOT : (size_t)st.st_size;
+    /* mapped, read only: no copy (up to 1 MiB), its pages the kernel's to drop and read
+     * again under pressure, and what art_put writes later is seen through it */
+    void *m = mmap(NULL, n, PROT_READ, MAP_SHARED, lib->tiny_fd, 0);
+    if (m == MAP_FAILED) return -1;
+    *buf = m;
+    *len = n;
+    return 0;
+}
+
+void library_tiny_free(unsigned char *buf, size_t len)
+{
+    if (buf && len) munmap(buf, len);
+}
+
+int library_tiny_get(const unsigned char *buf, size_t len, int64_t album_id, uint16_t *px)
+{
+    if (!buf || album_id <= 0 || (uint64_t)(album_id + 1) * LIB_TINY_SLOT > len) return -1;
+    const unsigned char *s = buf + album_id * LIB_TINY_SLOT;
+    uint32_t head;
+    memcpy(&head, s, 4);
+    if (head >> 16 != TINY_MAGIC) return -1;
+    memcpy(px, s + 4, LIB_TINY * LIB_TINY * 2);
+    return tiny_sum(px) == (head & 0xffff) ? 0 : -1;
+}
+
+int library_tiny_built(const unsigned char *buf, size_t len)
+{
+    uint32_t head;
+    if (!buf || len < 4) return 0;
+    memcpy(&head, buf, 4);
+    return head == TINY_DONE;
+}
+
+int library_tiny_build(library_t *lib, int64_t *next, int count)
+{
+    if (!lib || lib->tiny_fd < 0 || lib->art_fd[1] < 0) return -1;
+    struct stat st;
+    if (fstat(lib->art_fd[1], &st) != 0) return -1;
+    int64_t last = (int64_t)st.st_size / (int64_t)art_slot(LIB_ART_SMALL);   /* (the last slot the store has) */
+    uint16_t *px = malloc(art_pixels(LIB_ART_SMALL));
+    if (!px) return -1;
+    int64_t id = *next < 1 ? 1 : *next;
+    for (int k = 0; k < count && id <= last; k++, id++)
+        if (art_get_stored(lib, id, LIB_ART_SMALL, px) == 0) tiny_put(lib, id, px);
+    free(px);
+    *next = id;
+    if (id <= last) return 0;
+    uint32_t done = TINY_DONE;
+    if (pwrite(lib->tiny_fd, &done, 4, 0) != 4) return -1;
+    return 1;
 }
 
 /* Where an album's slot is, or -1 (no such size, or past what a file can hold) */
@@ -2510,6 +2699,7 @@ static int art_put(library_t *lib, int64_t album_id, int size, const uint16_t *p
     memcpy(slot + 8, px, n);
     ssize_t w = pwrite(lib->art_fd[art_idx(size)], slot, 8 + n, (off_t)off);   /* (one write: a reader sees all or none, a cut aside) */
     free(slot);
+    if (w == (ssize_t)(8 + n) && size == LIB_ART_SMALL) tiny_put(lib, album_id, px);   /* (its preview with it) */
     return w == (ssize_t)(8 + n) ? 0 : -1;
 }
 
@@ -2553,6 +2743,8 @@ static void art_del(library_t *lib, int64_t album_id)
 {
     static const int sizes[2] = {LIB_ART_LARGE, LIB_ART_SMALL};
     static const unsigned char none[8];
+    /* (the covers first, its preview after: a preview made from a cover meanwhile doesn't
+     * outlast it, library_tiny_build reading a cover not yet emptied) */
     for (int i = 0; i < 2; i++) {
         int64_t off = art_at(album_id, sizes[i]);
         struct stat st;
@@ -2564,6 +2756,7 @@ static void art_del(library_t *lib, int64_t album_id)
             unlink(path);
         }
     }
+    tiny_del(lib, album_id);
 }
 
 /* The older cover files moved into the store (a scan's first step, while any
@@ -3245,6 +3438,7 @@ void playlist_sort_key(const char *path, char *sort, size_t cap)
 }
 
 /* Re-read playlists and match their entries to tracks: the exact path,
+ * else a path the song had before it was moved or renamed (library_moves.c),
  * else the tracks of a file a CUE sheet splits, else loose_match's. Read
  * again when their file changed, or when tracks did (an entry may now be
  * found, or gone); otherwise kept as they are, with nothing written. Each
@@ -3257,19 +3451,25 @@ static int scan_playlists(library_t *lib, pathvec_t *plv, int tracks_changed, ba
     sqlite3 *db = lib->db;
     qsort(plv->v, (size_t)plv->n, sizeof *plv->v, cmp_pent);
     sqlite3_stmt *exact = prep(db, "SELECT id FROM tracks WHERE path=?");
+    sqlite3_stmt *was = prep(db, "SELECT id FROM moved WHERE path=?");
     /* an entry naming a file a CUE sheet splits (a playlist made before, or
      * elsewhere): its tracks, in order */
     sqlite3_stmt *parts = prep(db, "SELECT id FROM tracks WHERE path>=?1||'::' AND path<?1||':;' AND cue>0 ORDER BY path");
-    sqlite3_stmt *known = prep(db, "SELECT 1 FROM playlists WHERE path=?1 AND mtime=?2 AND size=?3");
+    /* (a playlist with a song being moved on the player, its file not written until the
+     * move ends: kept as its rows are, not read back from the file as it was before) */
+    sqlite3_stmt *known = prep(db, "SELECT 1 FROM playlists WHERE path=?1 AND ((mtime=?2 AND size=?3)"
+                                   " OR id=(SELECT value FROM meta WHERE key='playlist_unsaved'))");
     sqlite3_stmt *upl = prep(db,
         "INSERT INTO playlists(path, name, sort, seen, writable, mtime, size) VALUES(?,?,?,1,?,?,?)"
         " ON CONFLICT(path) DO UPDATE SET name=excluded.name, sort=excluded.sort, seen=1, writable=excluded.writable,"
         " mtime=excluded.mtime, size=excluded.size");
     sqlite3_stmt *pid = prep(db, "SELECT id FROM playlists WHERE path=?");
     sqlite3_stmt *clear = prep(db, "DELETE FROM playlist_items WHERE playlist_id=?");
+    sqlite3_stmt *clearm = prep(db, "DELETE FROM playlist_missing WHERE playlist_id=?");
     sqlite3_stmt *add = prep(db, "INSERT INTO playlist_items(playlist_id, pos, track_id) VALUES(?,?,?)");
+    sqlite3_stmt *addm = prep(db, "INSERT INTO playlist_missing(playlist_id, pos, path, info, secs) VALUES(?,?,?,?,?)");
     sqlite3_stmt *count = prep(db, "UPDATE playlists SET ntracks=?, nmissing=? WHERE id=?");
-    int ok = exact && parts && known && upl && pid && clear && add && count, left = !ok;
+    int ok = exact && was && parts && known && upl && pid && clear && clearm && add && addm && count, left = !ok;
 
     for (int i = 0; ok && i < plv->n && !lib->cancel; i++) {
         pent_t *pe = &plv->v[i];
@@ -3304,6 +3504,12 @@ static int scan_playlists(library_t *lib, pathvec_t *plv, int tracks_changed, ba
             sqlite3_bind_text(exact, 1, m.paths[j], -1, SQLITE_STATIC);
             match[j] = pl_step(exact, &bad) == SQLITE_ROW ? sqlite3_column_int64(exact, 0) : 0;
             sqlite3_reset(exact);
+            if (!match[j]) {
+                sqlite3_reset(was);
+                sqlite3_bind_text(was, 1, m.paths[j], -1, SQLITE_STATIC);
+                match[j] = pl_step(was, &bad) == SQLITE_ROW ? sqlite3_column_int64(was, 0) : 0;
+                sqlite3_reset(was);
+            }
             if (!match[j]) {
                 sqlite3_reset(parts);
                 sqlite3_bind_text(parts, 1, m.paths[j], -1, SQLITE_STATIC);
@@ -3348,6 +3554,9 @@ static int scan_playlists(library_t *lib, pathvec_t *plv, int tracks_changed, ba
             sqlite3_reset(clear);
             sqlite3_bind_int64(clear, 1, id);
             pl_step(clear, &bad);
+            sqlite3_reset(clearm);
+            sqlite3_bind_int64(clearm, 1, id);
+            pl_step(clearm, &bad);
             int found = 0, missing = 0;
             for (int j = 0; !bad && j < m.n; j++) {
                 if (match[j] < 0) {             /* a split file: its tracks */
@@ -3363,8 +3572,16 @@ static int scan_playlists(library_t *lib, pathvec_t *plv, int tracks_changed, ba
                     sqlite3_reset(parts);
                     continue;
                 }
-                if (!match[j]) {
-                    if (missing++ < 3) fprintf(stderr, "playlist %s: not in the library: %s\n", m.name, m.paths[j]);
+                if (!match[j]) {               /* kept, to be written back with the list (library_playlists.c) */
+                    if (missing < 3) fprintf(stderr, "playlist %s: not in the library: %s\n", m.name, m.paths[j]);
+                    sqlite3_reset(addm);
+                    sqlite3_bind_int64(addm, 1, id);
+                    sqlite3_bind_int(addm, 2, missing++);
+                    sqlite3_bind_text(addm, 3, m.paths[j], -1, SQLITE_STATIC);
+                    if (m.infos[j]) sqlite3_bind_text(addm, 4, m.infos[j], -1, SQLITE_STATIC); else sqlite3_bind_null(addm, 4);
+                    sqlite3_bind_int(addm, 5, m.secs[j]);
+                    pl_step(addm, &bad);
+                    sqlite3_reset(addm);
                     continue;
                 }
                 sqlite3_reset(add);
@@ -3395,8 +3612,8 @@ static int scan_playlists(library_t *lib, pathvec_t *plv, int tracks_changed, ba
         free(ent);
         m3u_free(&m);
     }
-    sqlite3_finalize(exact); sqlite3_finalize(parts); sqlite3_finalize(known); sqlite3_finalize(upl); sqlite3_finalize(pid);
-    sqlite3_finalize(clear); sqlite3_finalize(add); sqlite3_finalize(count);
+    sqlite3_finalize(exact); sqlite3_finalize(was); sqlite3_finalize(parts); sqlite3_finalize(known); sqlite3_finalize(upl); sqlite3_finalize(pid);
+    sqlite3_finalize(clear); sqlite3_finalize(clearm); sqlite3_finalize(add); sqlite3_finalize(addm); sqlite3_finalize(count);
     if (!ok || plv->failed || lib->cancel) return left;   /* (stopped: not all of them looked at) */
     /* Playlists gone: not found by the walk, or found and no longer
      * readable. One the walk didn't see whose file is there was made on the
@@ -3421,8 +3638,14 @@ static int scan_playlists(library_t *lib, pathvec_t *plv, int tracks_changed, ba
     if (ng) {
         sqlite3_stmt *del = prep(db, "DELETE FROM playlists WHERE id=?");
         sqlite3_stmt *deli = prep(db, "DELETE FROM playlist_items WHERE playlist_id=?");
+        sqlite3_stmt *delm = prep(db, "DELETE FROM playlist_missing WHERE playlist_id=?");
         batch_write(b);
         for (int k = 0; del && deli && k < ng; k++) {
+            if (delm) {
+                sqlite3_reset(delm);
+                sqlite3_bind_int64(delm, 1, gone[k]);
+                sqlite3_step(delm);
+            }
             sqlite3_reset(del);
             sqlite3_bind_int64(del, 1, gone[k]);
             sqlite3_step(del);
@@ -3432,6 +3655,7 @@ static int scan_playlists(library_t *lib, pathvec_t *plv, int tracks_changed, ba
         }
         sqlite3_finalize(del);
         sqlite3_finalize(deli);
+        sqlite3_finalize(delm);
         batch_end(b);
     }
     free(gone);
@@ -3943,6 +4167,7 @@ typedef struct {
     idset_t wrote;         /* tracks this scan wrote (the update hook): the groups follow only them */
     int dropped;           /* tracks it removed itself (a CUE sheet's): then all the groups */
     int retry;             /* files it couldn't read for now (the card's reads failing, no memory): again next scan */
+    int64_t new_from;      /* the first id a song this scan adds gets (songs moved: library_moves.c) */
     /* a first scan: each song's groups as it's added (direct_track) */
     int direct;            /* 1: so far; -1: given up (the groups all made afterwards, as before) */
     int d_n;               /* songs grouped so */
@@ -4107,6 +4332,13 @@ static void scan_dirty(scan_t *sc, int level)
 {
     batch_write(&sc->b);
     if (level > sc->marked && level > sc->pending) meta_set(sc->db, "scan_pending", level);
+    /* where this scan's new songs begin, kept until a scan has got to the end (its songs
+     * gone looked for among them): one stopped before it leaves its own for the next */
+    if (level == 2 && sc->marked < 2 && sc->new_from > 0) {
+        sqlite3_stmt *s = prep(sc->db, "INSERT OR IGNORE INTO meta(key, value) VALUES('scan_new_from', ?)");
+        if (s) sqlite3_bind_int64(s, 1, sc->new_from), sqlite3_step(s);
+        sqlite3_finalize(s);
+    }
     if (level > sc->marked) sc->marked = level;
 }
 
@@ -4328,6 +4560,18 @@ int library_scan(library_t *lib, const char *root, lib_progress_cb cb, void *ctx
     return n;
 }
 
+/* Gone song `id` is one of the pairs' old songs (moves_find: in id order) */
+static int moved_from(const int64_t *pairs, int n, int64_t id)
+{
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (pairs[2 * mid] < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n && pairs[2 * lo] == id;
+}
+
 static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void *ctx, int allow_fast)
 {
     double t0 = clock_fsec(), t_walk, t_files, t_groups, t_pl, t_art, t_tags = 0, tt;
@@ -4424,16 +4668,27 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
     sqlite3 *db = lib->db;
     scan_t sc = {.db = db, .b = {.db = db}, .seen = seen0};
     sc.pending = meta_get(db, "scan_pending");
+    sc.new_from = db_int(db, "SELECT COALESCE(MAX(id), 0) + 1 FROM tracks", 0, 0);
     sc.cs.seen = &sc.seen;
     sc.pend = malloc(PEND_MAX * sizeof *sc.pend);
     sqlite3_stmt *look = prep(db, "SELECT id, mtime, size, tags_v FROM tracks WHERE path=? AND cue=0");
     sc.later = prep(db, "UPDATE tracks SET composer=?2, tags_v=2 WHERE id=?1");
+    /* A file read again keeps its measured levelling while its sound is the same as far
+     * as can be told (the same length, rate, channels and codec) and its tags give no
+     * gains now: a retagged song (a title corrected on the computer), or one the schema
+     * 12 upgrade read again, was measured again, minutes of CPU an album. */
+#define FILE_KEEP_RG "(tracks.rg_state=2 AND excluded.rg_state=0 AND tracks.duration_ms IS excluded.duration_ms" \
+                     " AND tracks.rate IS excluded.rate AND tracks.channels IS excluded.channels" \
+                     " AND tracks.codec IS excluded.codec)"
     sc.up = prep(db,
         "INSERT INTO tracks(" TRACK_COLS ", sort)"
         " VALUES(" TRACK_VALS ",songkey(?4))"
         " ON CONFLICT(path) DO UPDATE SET " TRACK_SET_TAGS ","
-        " rg_state=excluded.rg_state, rg_track=excluded.rg_track, rg_track_peak=excluded.rg_track_peak,"
-        " rg_album=excluded.rg_album, rg_album_peak=excluded.rg_album_peak,"
+        " rg_state=CASE WHEN " FILE_KEEP_RG " THEN rg_state ELSE excluded.rg_state END,"
+        " rg_track=CASE WHEN " FILE_KEEP_RG " THEN rg_track ELSE excluded.rg_track END,"
+        " rg_track_peak=CASE WHEN " FILE_KEEP_RG " THEN rg_track_peak ELSE excluded.rg_track_peak END,"
+        " rg_album=CASE WHEN " FILE_KEEP_RG " THEN rg_album ELSE excluded.rg_album END,"
+        " rg_album_peak=CASE WHEN " FILE_KEEP_RG " THEN rg_album_peak ELSE excluded.rg_album_peak END,"
         " composer=excluded.composer, tags_v=2, sort=excluded.sort, search=NULL");
     cue_sheet_t *sheet = NULL;
     int ok = look && sc.later && sc.up && sc.pend && cue_stmts_prep(db, &sc.cs) == 0;
@@ -4593,7 +4848,12 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
             }
             sqlite3_finalize(ins);
             n = comp_merge(db, comp_once);
-            if (n >= 0 && comp_once) meta_set(db, "comp_merged", 1);
+            /* (looked for once; a pass that keeps failing is given up after three, said: else every
+             * start began a scan for it, and a whole one: the quick path wants comp_merged) */
+            int fails = n < 0 && comp_once ? (int)meta_get(db, "comp_fails") + 1 : 0;
+            if (fails) meta_set(db, "comp_fails", fails);
+            if (fails >= 3) fprintf(stderr, "library: compilations without the flag couldn't be looked for (3 tries): given up\n");
+            if ((n >= 0 || fails >= 3) && comp_once) meta_set(db, "comp_merged", 1);
         }
         batch_end(&sc.b);
         if (n > 0) {
@@ -4622,7 +4882,7 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
     int64_t *gone = NULL;
     int ngone = 0, gcap = 0;
     char **cgone = NULL;
-    int ncgone = 0, ccap = 0;
+    int ncgone = 0, ccap = 0, listed = 0;
     if (sc.cs.db_failed) fprintf(stderr, "library: a lookup failed during the scan: nothing dropped as gone this time\n");
     if (!pv.failed && !cv.failed && !sc.seen.failed && !sc.cs.db_failed) {
         sqlite3_stmt *all = prep(db, "SELECT id FROM tracks");
@@ -4647,6 +4907,7 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
         }
         sqlite3_finalize(all);
         if (ngone < 0) ngone = 0;              /* (out of memory: none dropped this time) */
+        else listed = 1;
     }
     int sheets = 0;
     for (int k = 0; k < cv.n; k++) sheets |= cv.v[k].put;
@@ -4670,6 +4931,17 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
      * the groups and the covers, the steps that most need the room. */
     int n_files = n_listed;
     pv_free(&pv);
+    /* Songs gone that were moved or renamed (one to one with songs added): they keep
+     * their ids, plays, favourites and levelling (library_moves.c). Looked for with
+     * the names' memory back: a whole library's folder renamed is 50,000 of each. */
+    int64_t *moves = NULL;
+    int nmoves = 0;
+    if (listed && ngone && !lib->cancel) {
+        int64_t from = sc.new_from, m = meta_get64(db, "scan_new_from");
+        if (m > 0 && m < from) from = m;
+        nmoves = moves_find(db, gone, ngone, from, &moves);
+        if (nmoves < 0) nmoves = 0;
+    }
     /* (the next step: albums and artists, no count; not after a first scan
      * that grouped each song as it was added: its indexes are next) */
     if (cb && groups && sc.direct != 1) cb(n_files, n_files, "albums", ctx);
@@ -4681,7 +4953,7 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
         if (!sc.b.open) {                      /* (the lock not had in 10 s: all of it next time) */
             fprintf(stderr, "library: scan: can't write, the rest next time\n");
             lib->cancel = 1;                   /* (returns -1, as stopped) */
-            ngone = ncgone = groups = composers = 0;
+            ngone = ncgone = groups = composers = nmoves = listed = 0;
             for (int k = 0; k < cv.n; k++) cv.v[k].put = 0;
         }
         if (groups) scan_dirty(&sc, 2);        /* (noted first: playlists, after this batch, follow) */
@@ -4703,7 +4975,14 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
             where_changed = ins && groups_note_old(db) == 0;
             sqlite3_finalize(ins);
         }
+        if (nmoves) {
+            double tm = clock_fsec();
+            if (moves_apply(db, moves, nmoves)) nmoves = 0;   /* (none carried over: those gone go, as before) */
+            else fprintf(stderr, "library: %d songs moved or renamed: their plays, favourites and levelling kept (%.0f ms)\n",
+                         nmoves, (clock_fsec() - tm) * 1e3);
+        }
         for (int k = 0; del && k < ngone; k++) {
+            if (moved_from(moves, nmoves, gone[k])) continue;   /* (its id is the moved song's now) */
             sqlite3_reset(del);
             sqlite3_bind_int64(del, 1, gone[k]);
             sqlite3_step(del);
@@ -4719,7 +4998,10 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
         /* the play log of songs gone: their ids are given to new ones (the
          * highest first), which would show in On repeat, never played */
         if (ngone || sheets)
-            sqlite3_exec(db, "DELETE FROM plays WHERE track_id NOT IN (SELECT id FROM tracks)", NULL, NULL, NULL);
+            sqlite3_exec(db, "DELETE FROM plays WHERE track_id NOT IN (SELECT id FROM tracks);"
+                             "DELETE FROM moved WHERE id NOT IN (SELECT id FROM tracks)", NULL, NULL, NULL);
+        /* (this scan's new songs, and any a scan stopped before left, looked at) */
+        if (listed) sqlite3_exec(db, "DELETE FROM meta WHERE key='scan_new_from'", NULL, NULL, NULL);
         if (!groups && composers) rebuild_composers(db, 0);
         batch_end(&sc.b);
         /* the groups follow (scan_pending says so until then): made aside,
@@ -4790,6 +5072,7 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
         if (groups && !groups_ok && !lib->cancel) fprintf(stderr, "library: the groups couldn't be written: again next scan\n");
     }
     free(gone);
+    free(moves);
     for (int k = 0; k < ncgone; k++) free(cgone[k]);
     free(cgone);
     lib->scan_changes = changed + extra + (sc.pending > 0);
@@ -4838,6 +5121,27 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
     return n;
 }
 
+/* A random number in meta (library_id), made once: with the database (library_open)
+ * or, for one made before it, the first time it's asked for. Two connections asking
+ * at once agree: the first one's is kept, and both read it back. */
+int64_t library_identity(library_t *lib)
+{
+    int64_t id = meta_get64(lib->db, "library_id");
+    if (id > 0) return id;
+    rng_t r;
+    rng_seed(&r, rng_os_seed(), (uint64_t)(uintptr_t)lib);
+    uint64_t hi = rng_u32(&r), lo = rng_u32(&r);
+    int64_t mine = (int64_t)(((hi << 32) | lo) >> 2) + 1;      /* (1 to 2^62: never 0, never negative) */
+    sqlite3_stmt *s = prep(lib->db, "INSERT OR IGNORE INTO meta(key, value) VALUES('library_id', ?1)");
+    if (s) {
+        sqlite3_bind_int64(s, 1, mine);
+        sqlite3_step(s);
+    }
+    sqlite3_finalize(s);
+    id = meta_get64(lib->db, "library_id");
+    return id > 0 ? id : 0;
+}
+
 int library_scan_unfinished(library_t *lib)
 {
     return meta_get(lib->db, "scan_pending") > 0;
@@ -4869,6 +5173,17 @@ void library_scan_cancel(library_t *lib) { lib->cancel = 1; }
 int library_art(library_t *lib, int64_t album_id, int size, uint16_t *pixels)
 {
     return art_get(lib, album_id, size, pixels);
+}
+
+void library_art_ahead(library_t *lib, int64_t album_id, int size)
+{
+#ifdef POSIX_FADV_WILLNEED
+    int64_t off = art_at(album_id, size);
+    if (off >= 0 && lib->art_fd[art_idx(size)] >= 0)
+        posix_fadvise(lib->art_fd[art_idx(size)], (off_t)off, (off_t)art_slot(size), POSIX_FADV_WILLNEED);
+#else
+    (void)lib; (void)album_id; (void)size;
+#endif
 }
 
 /* ---------- covers found online ---------- */

@@ -21,6 +21,7 @@
 #include "core/lat.h"
 #include "library/library.h"
 #include "net/netclock.h"
+#include "net/neturl.h"
 #include "player/rfmeta.h"
 
 #define MAX_ANSWER (256 * 1024)
@@ -221,8 +222,14 @@ int radiometa_take(char *artist, size_t an, char *title, size_t tn, char *visual
     return r;
 }
 
+/* The cover's address comes from the stream's own song titles (ICY
+ * StreamUrl), which anyone on the path of a plain-http station can rewrite,
+ * or from the station's song info: fetched only from a host out on the
+ * internet (net_url_ok), never one on the home network (a router asked for
+ * GET /reboot.png with every song). */
 void radiometa_want_art(const char *url)
 {
+    if (url && url[0] && !net_url_ok(url, sizeof want_art, NET_URL_PUBLIC)) url = NULL;   /* (none: as one not named) */
     pthread_mutex_lock(&mu);
     const char *w = url ? url : "";
     if (strcmp(w, want_art)) {
@@ -243,6 +250,14 @@ void radiometa_want_art(const char *url)
         pthread_cond_signal(&cv);
     }
     pthread_mutex_unlock(&mu);
+}
+
+int radiometa_art_pending(void)
+{
+    pthread_mutex_lock(&mu);
+    int r = art_new;
+    pthread_mutex_unlock(&mu);
+    return r;
 }
 
 int radiometa_take_art(uint16_t *px, int size)

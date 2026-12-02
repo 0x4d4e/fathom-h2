@@ -97,5 +97,8 @@ int main(void)
                 made++;
             }
     printf("%d made themes checked\n", made);
+    /* a mistake is named by its line in the file, empty lines counted (they weren't: "line 3" for the fifth) */
+    CHECKF(theme_parse("[theme]\nname = A\n\n[color]\nbg = red\n", &u, err, sizeof err) == -1 &&
+           strstr(err, "line 5: bg: colour must look like #RRGGBB"), "the line of a mistake: %s", err);
     return t_result();
 }

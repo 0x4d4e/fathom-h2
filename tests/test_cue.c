@@ -366,7 +366,8 @@ int main(void)
     /* gapless through the engine: track 1 then 2, one output opening, every
      * frame in order, the position the track's own */
     cap_t cap = {0};
-    audio_output_t out = {c_open, c_write, c_delay, c_nop, c_nop, c_pause, c_nop, c_describe, &cap, NULL, NULL, NULL, NULL};
+    audio_output_t out = {.open = c_open, .write = c_write, .delay = c_delay, .drain = c_nop, .flush = c_nop,
+                          .pause = c_pause, .close = c_nop, .describe = c_describe, .ctx = &cap};
     engine_t *eng = engine_new(&out);
     engine_play(eng, t1.path, t1.id);
     engine_queue_next(eng, t2.path, t2.id);
@@ -441,6 +442,23 @@ int main(void)
     library_list_free(&sl);
     library_list_free(&l);
     library_close(lib);
+
+    /* A sheet's text as UTF-8 (library/text.h, shared with the tags, lyrics and
+     * playlists): UTF-16 with half a surrogate pair, Windows-1252, and bytes that
+     * only look like UTF-8 (an encoded surrogate: ED A0 80) taken as 8-bit */
+    {
+        static const char u16[] = "\xFF\xFE" "\x00\xD8" "A\0" "\x3D\xD8\x00\xDE" "\x00\xDC";
+        size_t n = 0;
+        char *s = cue_to_utf8(u16, sizeof u16 - 1, &n);
+        CHECK(s && !strcmp(s, "\xEF\xBF\xBD" "A" "\xF0\x9F\x98\x80" "\xEF\xBF\xBD") && n == strlen(s));
+        free(s);
+        s = cue_to_utf8("\x93Hi\x94 caf\xE9", 9, &n);
+        CHECK(s && !strcmp(s, "\xE2\x80\x9CHi\xE2\x80\x9D caf\xC3\xA9"));
+        free(s);
+        s = cue_to_utf8("x\xED\xA0\x80", 4, &n);
+        CHECK(s && !strcmp(s, "x\xC3\xAD\xC2\xA0\xE2\x82\xAC"));
+        free(s);
+    }
 
     t_rm_rf(dir);
     return t_result();

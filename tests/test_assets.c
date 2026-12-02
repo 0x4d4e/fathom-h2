@@ -31,7 +31,9 @@ static void chunk(FILE *f, const char *type, const unsigned char *data, size_t n
 
 /* An RGBA PNG of w x h in the folder `theme` of the themes folder: every pixel
  * transparent black (pixels 1), or pixel data cut short (pixels 0: a decoder
- * fails on it, the header alone reads fine); `pad` bytes of text before them. */
+ * fails on it, the header alone reads fine), or far more data than its size
+ * needs (pixels 2: 64 MB of zeros, packed in a small file); `pad` bytes of
+ * text before them. */
 static void write_png(const char *theme, const char *name, uint32_t w, uint32_t h, int pixels, size_t pad)
 {
     char path[PATH_MAX + 128];
@@ -61,7 +63,7 @@ static void write_png(const char *theme, const char *name, uint32_t w, uint32_t 
     deflateInit(&s, Z_BEST_COMPRESSION);
     s.next_out = z;
     s.avail_out = (uInt)cap;
-    unsigned long long left = pixels ? (unsigned long long)h * (1 + 4ull * w) : 8;
+    unsigned long long left = pixels == 2 ? 64ull << 20 : pixels ? (unsigned long long)h * (1 + 4ull * w) : 8;
     while (left) {
         size_t now = left < sizeof zeros ? (size_t)left : sizeof zeros;
         s.next_in = (Bytef *)zeros;
@@ -92,6 +94,25 @@ static void write_theme(const char *theme, const char *extra)
                "text_muted = #CCCCCC\nselect_bg = #FFFFFF\nselect_fg = #000000\nsignal = #FFFFFF\n%s",
             theme, extra);
     fclose(f);
+}
+
+/* A text file in a theme's folder (a layout) */
+static void write_file(const char *theme, const char *name, const char *text)
+{
+    char path[PATH_MAX + 128];
+    snprintf(path, sizeof path, "%s/%s/%s", g_dir, theme, name);
+    FILE *f = fopen(path, "w");
+    if (!f) { CHECKF(0, "cannot write %s", path); return; }
+    fputs(text, f);
+    fclose(f);
+}
+
+/* How many of Fathom's own themes the list has (they come first) */
+static int fathoms(const theme_t *t, int n)
+{
+    int k = 0;
+    while (k < n && t[k].builtin) k++;
+    return k;
 }
 
 static const theme_t *find(const theme_t *t, int n, const char *name)
@@ -214,7 +235,8 @@ int main(void)
     long before = t_peak_kb();
     int n = ui_load_themes(FATHOM_ASSETS_DIR, g_dir, g_themes, UI_MAX_THEMES);
     long grew = t_peak_kb() - before;
-    CHECKF(n == 4 + 4, "the built-in themes and the four made here: %d", n);
+    CHECKF(fathoms(g_themes, n) == 9, "Fathom's own themes: the four files, Hifi system, Nocturne, Shell, Side A and Side B: %d", fathoms(g_themes, n));
+    CHECKF(n == fathoms(g_themes, n) + 4, "the built-in themes and the four made here: %d", n);
     CHECKF(grew < 4 * 1024, "reading the themes took %ld KB (a 2048 x 2048 icon decoded is over 30 MB)", grew);
 
     const theme_t *t = find(g_themes, n, "Good");
@@ -251,7 +273,7 @@ int main(void)
     before = t_peak_kb();
     n = ui_load_themes(FATHOM_ASSETS_DIR, g_dir, g_themes, UI_MAX_THEMES);
     grew = t_peak_kb() - before;
-    CHECKF(n == 4 + 1 + N_OWN, "the built-in themes and those with fonts: %d", n);
+    CHECKF(n == fathoms(g_themes, n) + 1 + N_OWN, "the built-in themes and those with fonts: %d", n);
     CHECKF(grew < 4 * 1024, "checking the themes' fonts took %ld KB (one is a 12 MB file)", grew);
     t = find(g_themes, n, "BigFont");
     CHECKF(t && t->status == THEME_ERROR && strstr(t->note, "big.ttf can't be read"), "a font file over 2 MB is not read: %s", t ? t->note : "");
@@ -272,6 +294,127 @@ int main(void)
     }
     t = find(g_themes, n, "Own1");
     CHECKF(t && ui_theme_fonts(t), "and those loaded stay");
+
+    /* ---- a theme's layouts: one that can't be used leaves its screen to Fathom's own,
+     * and the theme list says why; its pictures are never larger than the screen
+     * and never more than the budget ---- */
+#define LAY "[layout]\nformat = 1\n"
+    char ldir[PATH_MAX + 16];
+    snprintf(ldir, sizeof ldir, "%s/layouts-test", tmpl);
+    mkdir(ldir, 0755);
+    snprintf(g_dir, sizeof g_dir, "%s", ldir);
+    write_theme("Laid", "");
+    write_file("Laid", "nowplaying.layout", LAY "[image a]\nx = 0\ny = 0\nfile = a.png\n[text t]\nx = 1\ny = 40\ntext = {title}\nfont = 40\n");
+    write_png("Laid", "a.png", 32, 32, 1, 0);
+    write_theme("Typo", "");
+    write_file("Typo", "nowplaying.layout", LAY "[text t]\nx = 1\ny = 1\ntext = {titel}\n");
+    write_theme("NoPic", "");
+    write_file("NoPic", "nowplaying.layout", LAY "[image a]\nx = 0\ny = 0\nfile = gone.png\n");
+    write_theme("BigPic", "");
+    write_file("BigPic", "nowplaying.layout", LAY "[image a]\nx = 0\ny = 0\nfile = a.png\n");
+    write_png("BigPic", "a.png", 2048, 2048, 1, 0);
+    write_theme("Bomb", "");
+    write_file("Bomb", "nowplaying.layout", LAY "[image a]\nx = 0\ny = 0\nfile = a.png\n");
+    write_png("Bomb", "a.png", 320, 240, 2, 0);             /* the screen's size, and 64 MB of data packed in it */
+    write_theme("Heavy", "");
+    write_file("Heavy", "nowplaying.layout", LAY "[image a]\nx = 0\ny = 0\nfile = a.png\n[image b]\nx = 0\ny = 0\nfile = b.png\n"
+                                                 "[image c]\nx = 0\ny = 0\nfile = c.png\n");
+    write_png("Heavy", "a.png", 320, 240, 1, 0);            /* 225 KB each, with transparency (3 bytes a pixel): three are over 600 KB */
+    write_png("Heavy", "b.png", 320, 240, 1, 0);
+    write_png("Heavy", "c.png", 320, 240, 1, 0);
+    write_theme("Faint", "");
+    write_file("Faint", "nowplaying.layout", LAY "[text t]\nx = 1\ny = 1\ntext = {title}\ncolor = surface\n");
+    {   /* a theme that is one file, with a layout beside it in the themes folder: not its own */
+        char path[PATH_MAX + 64];
+        snprintf(path, sizeof path, "%s/Flat.theme", g_dir);
+        FILE *f = fopen(path, "w");
+        if (f) {
+            fputs("[theme]\nname = Flat\n[color]\nbg = #000000\nsurface = #101010\ntext = #FFFFFF\ntext_muted = #CCCCCC\n"
+                  "select_bg = #FFFFFF\nselect_fg = #000000\nsignal = #FFFFFF\n", f);
+            fclose(f);
+        }
+        snprintf(path, sizeof path, "%s/nowplaying.layout", g_dir);
+        f = fopen(path, "w");
+        if (f) { fputs("nonsense\n", f); fclose(f); }
+    }
+    before = t_peak_kb();
+    n = ui_load_themes(FATHOM_ASSETS_DIR, g_dir, g_themes, UI_MAX_THEMES);
+    CHECKF(n == fathoms(g_themes, n) + 8, "the built-in themes and those with layouts: %d", n);
+    CHECKF(t_peak_kb() - before < 4 * 1024, "checking the themes' layouts took %ld KB", t_peak_kb() - before);
+    static layout_t lay;
+    t = find(g_themes, n, "Laid");
+    CHECKF(t && t->status == THEME_OK && theme_folder(t), "a layout with its picture is fine: %s", t ? t->note : "(no theme)");
+    CHECK(t && layout_load_theme(theme_folder(t), LAYOUT_NOWPLAYING, t, &lay) == 0 && lay.n == 2);
+    const theme_t *laid = t;
+    t = find(g_themes, n, "Typo");
+    CHECKF(t && t->status == THEME_WARN && strstr(t->note, "nowplaying.layout: line 6: {titel} is not a call"),
+           "a layout with a mistake: the theme loads, and says where: %s", t ? t->note : "");
+    CHECK(t && layout_load_theme(theme_folder(t), LAYOUT_NOWPLAYING, t, &lay) == -1);
+    t = find(g_themes, n, "NoPic");
+    CHECKF(t && t->status == THEME_WARN && strstr(t->note, "picture gone.png can't be read"), "a picture that isn't there: %s", t ? t->note : "");
+    t = find(g_themes, n, "BigPic");
+    CHECKF(t && t->status == THEME_WARN && strstr(t->note, "a.png is 2048 x 2048, larger than the screen"), "a picture larger than the screen: %s", t ? t->note : "");
+    CHECK(t && !ui_theme_picture(t, "a.png"));               /* ...and never decoded, asked for all the same */
+    t = find(g_themes, n, "Heavy");
+    CHECKF(t && t->status == THEME_WARN && strstr(t->note, "pictures take 675 KB of memory, over 600 KB"), "pictures over the budget: %s", t ? t->note : "");
+    CHECK(t && layout_load_theme(theme_folder(t), LAYOUT_NOWPLAYING, t, &lay) == -1);
+    const theme_t *heavy = t;
+    t = find(g_themes, n, "Faint");
+    CHECKF(t && t->status == THEME_WARN && strstr(t->note, "[text t] text on what is behind it"), "a faint text is warned of: %s", t ? t->note : "");
+    CHECK(t && layout_load_theme(theme_folder(t), LAYOUT_NOWPLAYING, t, &lay) == 0);   /* (and used all the same) */
+    t = find(g_themes, n, "Flat");
+    CHECKF(t && t->status == THEME_OK && !theme_folder(t), "a one-file theme has no layouts: %s", t ? t->note : "");
+    CHECK(layout_load_theme(NULL, LAYOUT_NOWPLAYING, &g_themes[0], &lay) == -1);       /* nor has a built-in one */
+
+    /* the pictures: read once, kept while their theme is the one asked for */
+    const lv_image_dsc_t *pic = laid ? ui_theme_picture(laid, "a.png") : NULL;
+    CHECK(pic && pic->header.w == 32 && pic->header.h == 32 && pic->header.cf == LV_COLOR_FORMAT_RGB565A8);   /* (with transparency) */
+    CHECK(laid && ui_theme_picture(laid, "a.png") == pic);
+    CHECK(laid && !ui_theme_picture(laid, "gone.png") && !ui_theme_picture(laid, "../Heavy/a.png"));
+    CHECK(!ui_theme_picture(&g_themes[0], "a.png"));         /* a built-in theme has none */
+    /* a picture whose data unpacks to far more than its size: refused, without
+     * the memory (stb's buffer doubled until it held 64 MB) */
+    t = find(g_themes, n, "Bomb");
+    before = t_peak_kb();
+    CHECK(t && !ui_theme_picture(t, "a.png"));
+    CHECKF(t_peak_kb() - before < 3 * 1024, "a picture packed with too much data took %ld KB", t_peak_kb() - before);
+    /* over the budget, asked for one by one: the third is not read */
+    before = t_peak_kb();
+    CHECK(heavy && ui_theme_picture(heavy, "a.png") && ui_theme_picture(heavy, "b.png") && !ui_theme_picture(heavy, "c.png"));
+    CHECKF(t_peak_kb() - before < 3 * 1024, "a theme's pictures took %ld KB", t_peak_kb() - before);
+    {   /* one without transparency: the panel's 2 bytes a pixel (the test theme's background) */
+        static theme_t tt[UI_MAX_THEMES];
+        int nt = ui_load_themes(FATHOM_ASSETS_DIR, FATHOM_ASSETS_DIR "/../tests/data/themes", tt, UI_MAX_THEMES);
+        const theme_t *lt = find(tt, nt, "Layout Test");
+        CHECKF(lt && lt->status == THEME_OK, "the test theme: %s", lt ? lt->note : "(not found)");
+        pic = lt ? ui_theme_picture(lt, "back.png") : NULL;
+        CHECK(pic && pic->header.w == 320 && pic->header.h == 212 && pic->header.cf == LV_COLOR_FORMAT_RGB565);
+        CHECK(pic && ((const uint16_t *)pic->data)[0] == ((30 >> 3) << 11 | (38 >> 2) << 5 | 48 >> 3));   /* its first pixel: 30, 38, 48 */
+        pic = lt ? ui_theme_picture(lt, "knob.png") : NULL;
+        CHECK(pic && pic->header.w == 14 && pic->header.cf == LV_COLOR_FORMAT_RGB565A8);
+        /* a layout's own text sizes: a font each, the same one next time, 48 at most */
+        const lv_font_t *f34 = lt ? ui_theme_font_px(lt, 34, 0) : NULL;
+        CHECK(f34 && lv_font_get_line_height(f34) >= 34 && lt && ui_theme_font_px(lt, 34, 0) == f34);
+        int made = 1;
+        for (int px = 50; px < 110; px++) made += lt && ui_theme_font_px(lt, px, 0) != NULL;
+        CHECKF(made == 48, "%d sizes made", made);
+        CHECK(lt && ui_theme_font_px(lt, 34, 0) == f34 && !ui_theme_font_px(lt, 7, 0) && !ui_theme_font_px(lt, 200, 0));
+        /* another theme applied: this one's sizes and pictures are given back, and
+         * that one's sizes can be made (they had run out of places) */
+        const theme_t *other = NULL;                           /* one of the built-in files, in another family */
+        for (int i = 0; i < nt && !other; i++)
+            if (tt[i].own[0] && lt && strcmp(tt[i].font, lt->font)) other = &tt[i];
+        CHECK(other != NULL);
+        if (other) ui_theme_applied(other);
+        made = 0;
+        for (int px = 91; px < 121; px++) made += lt && ui_theme_font_px(lt, px, 0) != NULL;
+        CHECKF(made == 30, "%d new sizes made after another theme", made);
+        long kb = t_peak_kb();
+        if (other) ui_theme_applied(other);
+        pic = lt ? ui_theme_picture(lt, "back.png") : NULL;      /* (read again: it had gone) */
+        CHECK(pic && pic->header.w == 320);
+        CHECKF(t_peak_kb() - kb < 2 * 1024, "the pictures read again took %ld KB", t_peak_kb() - kb);
+    }
 
     if (t_rm_rf(tmpl)) printf("(could not remove %s)\n", tmpl);
     return t_result();

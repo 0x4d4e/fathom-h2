@@ -358,7 +358,7 @@ static void lyrics_draw_as(int slide_ms)
         case LF_INSTRUMENTAL: msg = "A song without words"; break;
         case LF_FAILED:
             msg = netclock_why("Couldn't reach the lyrics site");
-            hint = "<Play>: try again";
+            hint = "<Play> tries again";
             break;
         default: break;
         }
@@ -576,7 +576,7 @@ int lyrics_key(ui_key_t k)
             lyrics_draw();
         }
         return 1;
-    case UI_KEY_BACK: case UI_KEY_BACK_LONG:
+    case UI_KEY_BACK:
         lyrics_close();
         return 1;
     case UI_KEY_MENU:
@@ -589,8 +589,6 @@ int lyrics_key(ui_key_t k)
         ui_toast(S.lyr_auto ? "Lyrics follow the song" : "Lyrics move with the wheel", 1500);
         lyrics_draw_as(LYR_SLIDE_MS);
         return 1;
-    case UI_KEY_MENU_LONG:
-        return 1;                                   /* (quick settings would open under it, unseen) */
     default:
         return 0;                                   /* the music's and the screen's, as anywhere */
     }

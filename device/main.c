@@ -416,6 +416,15 @@ void screen_activity(void)
     if (g_dimmed) { g_dimmed = 0; screen_apply(); }
 }
 
+/* The backlight alone, at the brightness chosen, or off: the screens that
+ * come before the player is up (nothing else of screen_set is set up yet). */
+void screen_backlight(int on)
+{
+    int level = settings_get_int("display.brightness", UI_BRIGHTNESS_DEFAULT);
+    if (level < 1 || level > UI_BRIGHTNESS_LEVELS) level = UI_BRIGHTNESS_DEFAULT;
+    DISP(set_backlight_raw)(on ? level_pwm(level) : 0);
+}
+
 static void hook_brightness(int level) { g_level = level; g_dimmed = 0; screen_apply(); }
 static void hook_timeout(int seconds) { g_timeout = seconds; g_last_input = clock_ms32(); }
 
@@ -502,8 +511,8 @@ static int about(int i, char *label, size_t lc, char *value, size_t vc)
         if (!sysfile_line(HW_BATTERY "capacity", a, sizeof a) &&
             !sysfile_line(HW_BATTERY "voltage_now", b, sizeof b)) {
             if (!sysfile_line(HW_BATTERY "temp", c, sizeof c))   /* tenths of a degree */
-                snprintf(value, vc, "%d %%, %.2f V, %d \xC2\xB0" "C", atoi(a), atol(b) / 1e6, (atoi(c) + 5) / 10);
-            else snprintf(value, vc, "%d %%, %.2f V", atoi(a), atol(b) / 1e6);
+                snprintf(value, vc, "%d%%, %.2f V, %d \xC2\xB0" "C", atoi(a), atol(b) / 1e6, (atoi(c) + 5) / 10);
+            else snprintf(value, vc, "%d%%, %.2f V", atoi(a), atol(b) / 1e6);
         } else snprintf(value, vc, "-");
         return 0;
     }
@@ -532,7 +541,7 @@ static int about(int i, char *label, size_t lc, char *value, size_t vc)
         int64_t now = (int64_t)time(NULL);
         snprintf(label, lc, "Clock");
         if (!netclock_unset_at(now)) ui_clock_text(now, value, vc);
-        else snprintf(value, vc, "Not set: <Play> sets it");   /* (or Wi-Fi) */
+        else snprintf(value, vc, "Not set (<Play> sets it)");   /* (or Wi-Fi) */
         return 0;
     }
     case 6: snprintf(label, lc, "Licence"); snprintf(value, vc, "GPL; fonts OFL"); return 0;
@@ -562,6 +571,38 @@ static void idle_timer(lv_timer_t *t)
     if (now - since >= (uint32_t)minutes * 60000) power_off("Idle: powering off");
 }
 
+/* ---- the clock's floor between stops (DATA/clock-last) ----
+ * The H2's clock doesn't run while it's off, and a start puts it back to the
+ * last time known (clockset.c: settings.ini's clock.last, set at every stop
+ * and whenever the clock is set). Kept every 5 minutes as well, so a power
+ * cut doesn't set it back further than that. That was settings.ini written
+ * whole each time (a new file, the FAT, the folder's entry), at rest and all
+ * night on a charger: 288 times a day. Now the 5-minute mark goes to a file
+ * of its own, written over itself in place (one sector, nothing allocated),
+ * and the start takes the later of the two. A clock set back (by hand) is
+ * followed within 10 s, and at every stop. */
+static char g_clock_mark[600];
+
+void clock_mark(int sync)
+{
+    if (!g_clock_mark[0]) return;
+    char t[24];
+    snprintf(t, sizeof t, "%lld", (long long)time(NULL));
+    file_put_small(g_clock_mark, t, sync);
+}
+
+void clock_mark_restore(void)
+{
+    long long t = 0;
+    FILE *f = g_clock_mark[0] ? fopen(g_clock_mark, "re") : NULL;
+    if (f && fscanf(f, "%lld", &t) != 1) t = 0;
+    if (f) fclose(f);
+    if (t > 0 && t < INT32_MAX && time(NULL) < (time_t)t) {   /* (clock.last is an int too) */
+        struct timeval tv = {(time_t)t + 1, 0};
+        if (settimeofday(&tv, NULL)) perror("settimeofday");
+    }
+}
+
 /* ---- the queue, kept across restarts (DATA/queue.txt) ---- */
 
 static char g_queue_path[600];
@@ -574,17 +615,31 @@ void queue_save(void)
 }
 
 /* Every 10 s while playing (the position), and whenever the track changed. */
+/* (timed for the cover flow's measurements, ui_timing: what on this thread makes a frame late) */
+#define TIMED(what, call) do { long t0_ = ui_timing() ? (long)clock_us() : 0; call; if (t0_) ui_took(what, (long)clock_us() - t0_); } while (0)
+
 static void queue_timer(lv_timer_t *t)
 {
     (void)t;
     static int ticks;
-    if (++ticks % 30 == 0) clock_save();   /* every 5 min; written with the other settings */
-    if (ticks % 6 == 3) card_writable_check();   /* (a minute apart, from 30 s in) */
-    if (ticks % 6 == 0) card_full_check();       /* (the same, from a minute in: its toast not over the other's) */
+    static int clock_seen;
+    int clock_last = settings_get_int("clock.last", 0);
+    if (++ticks % 30 == 0 || clock_last != clock_seen) TIMED("the clock's mark", clock_mark(0));   /* every 5 min, and when the clock was set */
+    clock_seen = clock_last;
+    if (ticks % 6 == 3) TIMED("the card's check: writable", card_writable_check());   /* (a minute apart, from 30 s in) */
+    if (ticks % 6 == 0) TIMED("the card's check: full", card_full_check());   /* (the same, from a minute in: its toast not over the other's) */
+    /* The logs in RAM kept short (core/logtrim.h): every 10 minutes, from 15 s
+     * in. (S90fathom's loop of its own did it: a shell and a sleep kept for
+     * the player's whole life.) */
+    if (ticks % 60 == 2) TIMED("the logs' trim", log_trim_dir("/tmp", "fathom-player.log", "/var/run/fathom-share/error.log"));
     if (!g_player) return;
     player_now_t n;
     player_now(g_player, &n);
-    if (n.playing || player_seq(g_player) != g_queue_saved_seq) queue_save();
+    /* (the place: written on a thread of its own, the card's sync not on this one) */
+    int saved = -1;
+    if ((n.playing || player_seq(g_player) != g_queue_saved_seq || player_save_failed()) && g_queue_path[0])
+        TIMED("saving the queue's place", saved = player_save_place(g_player, g_queue_path));
+    if (saved == 0) g_queue_saved_seq = player_seq(g_player);
 }
 
 /* ---- the polls: one timer ----
@@ -595,8 +650,6 @@ static void queue_timer(lv_timer_t *t)
  * quarters of a second, then goes on to the next whole second each time, so
  * the 10 s and 30 s polls keep their periods and those under a second come
  * once a second. */
-/* (timed for the cover flow's measurements, ui_timing: what on this thread makes a frame late) */
-#define TIMED(what, call) do { long t0_ = ui_timing() ? (long)clock_us() : 0; call; if (t0_) ui_took(what, (long)clock_us() - t0_); } while (0)
 
 static void polls(lv_timer_t *t)
 {
@@ -624,7 +677,7 @@ static void polls(lv_timer_t *t)
         TIMED("the second's checks", every_second(NULL); now_publish(NULL); charge_poll(NULL); rg_poll(NULL));
     }
     if (k % 40 == 0) { TIMED("the battery's reading and log", poll_battery(NULL); battery_log_poll()); }   /* 10 s */
-    if (k % 40 == 20) TIMED("saving the queue's place", queue_timer(NULL));   /* 10 s */
+    if (k % 40 == 20) queue_timer(NULL);   /* 10 s (its parts timed in it) */
     if (k % 120 == 0) idle_timer(NULL);    /* 30 s */
     /* a USB DAC or Bluetooth headphones just came or went: the usual pace for what follows (the EQ for it) */
     if (usb != g_usb_card || bt != (g_bt_routed[0] != '\0')) fast_hold();
@@ -665,6 +718,344 @@ static void whats_new_setup(int had_music)
         settings_save();
     }
     fprintf(stderr, "whats new: %s%s\n", ver, had_music && strcmp(seen, ver) ? " (shown)" : "");
+}
+
+/* What the start found, for what follows it */
+typedef struct {
+    int force_scan;                     /* --scan */
+    int have;                           /* songs in the library before this start (else a new one) */
+    int unclean;                        /* the last stop wasn't clean: the library to be checked */
+    int back_from_usb;                  /* back from USB drive mode, or the card out and back */
+} start_t;
+
+/* The library: one found damaged set aside, opened (brought up to date, on
+ * its screen if it's big), tried again, or set aside and made anew; the card
+ * can't be used if not even that works. Scanned first, with progress, when
+ * it has nothing to show. Doesn't return without one. */
+static library_t *start_library(const char *data, const char *music, const theme_t *th, const ui_fonts_t *tf, start_t *s)
+{
+    /* Library: database and cover cache live next to the music, on the card. */
+    char db[512], art[512];
+    mkdir(data, 0755);
+    snprintf(db, sizeof db, "%s/library.db", data);
+    snprintf(art, sizeof art, "%s/art", data);
+    mkdir(art, 0755);
+    tags_set_exact_mp3_length(0);   /* SD card: don't read whole MP3s for their length */
+    tags_set_max_picture(FATHOM_ART_MAX_FILE);   /* embedded covers held in RAM */
+    library_set_trying_dir("/tmp");               /* (a file that kills the player: not read again for ever) */
+    library_set_trying_keep(data);                /* (and one that takes the H2 down with it: known after the restart) */
+    reader_set_helper("/proc/self/exe");          /* (and one that would: read by a helper, which goes in the player's place) */
+    /* The last stop: clean if the player left its marker on the way out (below,
+     * at the end of main); not, after a power cut, a forced power-off or a
+     * crash. Then the library is checked once the player is up. */
+    char clean_mark[600], rebuild_mark[600], bad_db[600];
+    snprintf(clean_mark, sizeof clean_mark, "%s/stopped-cleanly", data);
+    snprintf(rebuild_mark, sizeof rebuild_mark, "%s.rebuild", db);
+    snprintf(bad_db, sizeof bad_db, "%s.bad", db);
+    s->unclean = unlink(clean_mark) != 0 && access(db, F_OK) == 0;
+    if (access(rebuild_mark, F_OK) == 0) {            /* found damaged last time: set aside, a new one scanned */
+        fprintf(stderr, "library: damaged: set aside as %s, rebuilt\n", bad_db);
+        library_set_aside(db);                       /* (its plays owed to the new one: library_import_owed) */
+        unlink(rebuild_mark);
+        sync();
+        s->unclean = 0;
+    }
+    int64_t upgrade_songs = library_upgrade_needed(db);
+    upgrade_ui_t upgrade = {0};
+    if (upgrade_songs >= UPGRADE_SCREEN_SONGS) upgrade_screen_open(&upgrade, upgrade_songs, th, tf);
+    library_t *lib = library_open(db, art);
+    if (upgrade.scr) upgrade_screen_close(&upgrade, lib, upgrade_songs);
+    LAT("main: library open");
+    if (!lib && access(db, F_OK) == 0 && !library_file_damaged(db)) {
+        /* It didn't open, and the file is a sound database (or that can't be
+         * told): no memory at that moment, or the card not answering. Tried
+         * again, and the file left where it is. (Any failure to open set it
+         * aside as damaged: a new library, the music all read again, and
+         * the plays to bring over.) */
+        fprintf(stderr, "library: cannot open %s, and it isn't damaged: trying again\n", db);
+        for (int i = 0; i < 3 && !lib; i++) {
+            sleep(1);
+            lib = library_open(db, art);
+        }
+    } else if (!lib) {
+        /* It can't be opened: not a database any more (a damaged card), or
+         * the card can't be written. Leaving here meant being started again
+         * every 2 s for ever, the logo on the screen and no key served. The
+         * file is set aside (library.db.bad) and a new library started: the
+         * music is scanned again; play counts and favourites are in the old
+         * file. If that can't be done either, the card is the trouble: said,
+         * and Power turns the H2 off. */
+        fprintf(stderr, "library: cannot open %s: set aside\n", db);
+        library_set_aside(db);
+        sync();
+        lib = library_open(db, art);
+    }
+    if (!lib) {
+        fprintf(stderr, "library: cannot make a new one either: the card?\n");
+        card_unusable_screen(th, tf);   /* (it doesn't come back) */
+    }
+    char pl_dir[600];
+    snprintf(pl_dir, sizeof pl_dir, "%s/playlists", data);   /* your own playlists: never in the music folder */
+    library_set_playlist_dir(lib, pl_dir);
+    library_playlist_save(lib);   /* (a move a power cut left unwritten: its file now, not at the next edit) */
+    char found[600];
+    snprintf(found, sizeof found, "%s/covers", data);   /* (every library handle: scans use them too) */
+    library_set_found_covers(found);
+    fast_walk_setup(lib, music);
+    s->have = !library_empty(lib);      /* (not listing them all: 2.9 s for 50,000 songs on the H2) */
+    char usb_msg[128];
+    /* back from USB drive mode, or the card taken out and put back (fathom-sdcard) */
+    s->back_from_usb = take_tmp_file("/tmp/fathom-rescan", usb_msg, sizeof usb_msg) == 0;
+    snprintf(g_db_path, sizeof g_db_path, "%s", db);
+    snprintf(g_art_path, sizeof g_art_path, "%s", art);
+    snprintf(g_pl_path, sizeof g_pl_path, "%s", pl_dir);
+    /* Nothing to show yet: scan first, with progress. (After USB drive mode,
+     * new music is looked for in the background, once the UI is up.) */
+    if (s->force_scan || s->have <= 0)
+        scan_with_progress(lib, music, th, tf);
+    /* Plays and favourites from a library set aside, once the music is all
+     * read again: now, or after the scan that finishes it, at a later start
+     * if need be. (Only here, and only in the run that set it aside: a first
+     * scan left with Power held never brought them over.) */
+    library_import_owed(lib);
+    return lib;
+}
+
+/* What runs beside the player, and the interface's hooks for it: Bluetooth,
+ * Wi-Fi (with the updater, the language packs and the network drive), SSH,
+ * Uninstall, and with a player the radio's hooks and the network's workers
+ * (podcasts, covers, lyrics, radio logos). */
+static void start_services(ui_hooks_t *hooks, const char *data, const char *music, int out_is_alsa, int have_player)
+{
+    if (bt_available() && out_is_alsa) {
+        hooks->bt_state = bt_ui_state;
+        hooks->bt_devices = bt_devices_with_battery;
+        hooks->bt_do = bt_ui_toggle_or_do;
+        bt_init(settings_get_int("bluetooth.on", 0), settings_get("bluetooth.last", ""));
+    }
+    LAT("main: bluetooth");
+    if (wifi_available()) {
+        hooks->wifi_state = wifi_ui_state;
+        hooks->wifi_networks = wifi_ui_networks;
+        hooks->wifi_do = wifi_ui_do;
+        hooks->wifi_wake = wifi_wake;
+        /* fathom/wifi.txt: networks typed on a computer; Wi-Fi on to save them */
+        char wtxt[700];
+        snprintf(wtxt, sizeof wtxt, "%s/wifi.txt", data);
+        int import = access(wtxt, F_OK) == 0;
+        if (import && !settings_get_int("wifi.on", 0)) settings_set_int("wifi.on", 1);
+        wifi_init(settings_get_int("wifi.on", 0));
+        if (import) wifi_import(wtxt);
+        LAT("main: wifi");
+        http_set_version(FATHOM_VERSION);
+        updater_init(CARD_DIR, FATHOM_VERSION, settings_get("update.api", ""));   /* (a test server's) */
+        if (!update_is_newer(settings_get("update.found", ""), FATHOM_VERSION) && settings_get("update.found", "")[0])
+            settings_set("update.found", "");    /* installed since */
+        hooks->update_state = updater_ui_state;
+        hooks->update_do = hook_update_do;
+        hooks->packs_state = hook_packs_state;   /* (with the updater: both need the card and the network) */
+        hooks->packs_do = hook_packs_do;
+        LAT("main: updater");
+        if (share_available()) {
+            hooks->share_state = share_ui_state;
+            hooks->share_do = hook_share_do;
+            int on = settings_get_int("share.on", 0);
+            share_init(music, on, share_password(0));
+        }
+    }
+    LAT("main: share");
+    if (ssh_available()) {           /* root's password is set whether SSH is on or off */
+        hooks->ssh_state = ssh_ui_state;
+        hooks->ssh_do = hook_ssh_do;
+        ssh_init(settings_get_int("ssh.on", 0), made_up_password("ssh.password", 0));
+    }
+    LAT("main: net, ssh");
+    uninstaller_init(CARD_DIR);
+    hooks->uninstall_state = uninstaller_ui_state;
+    hooks->uninstall_do = hook_uninstall_do;
+    if (have_player) {
+        hooks->radio_stations = hook_radio_stations;
+        hooks->radio_ready = hook_radio_ready;
+        hooks->radio_add = hook_radio_add;
+        hooks->radio_remove = hook_radio_remove;
+        char pods[600];
+        snprintf(pods, sizeof pods, "%s/podcasts", data);
+        if (podsync_start(pods) == 0) hooks->podcast_opml = hook_podcast_opml;
+        char covers[600];                /* covers found online (Find cover): on the card, never beside the music */
+        snprintf(covers, sizeof covers, "%s/covers", data);
+        cf_start(covers);
+        char lyr[600];                   /* lyrics found online (a song's menu > Lyrics): there too */
+        snprintf(lyr, sizeof lyr, "%s/lyrics", data);
+        lf_start(lyr);
+        char icons[600];                 /* your radio stations' logos, kept small (fetched when Home > Radio reads the list) */
+        snprintf(icons, sizeof icons, "%s/radio-icons", data);
+        ricon_start(icons);
+    }
+}
+
+/* The background scan this start asks for, if any: the library checked
+ * after a stop that wasn't clean, covers after a first scan, new music after
+ * USB drive mode, or a step a version before left to do (one at a time, the
+ * first that applies). */
+static void startup_scan(library_t *lib, const start_t *s)
+{
+    int scanned_now = s->force_scan || s->have <= 0;       /* (the first scan ran on its screen: its covers are still to find) */
+    if (s->unclean && !scanned_now) {
+        fprintf(stderr, "library: the last stop wasn't clean: checking it\n");
+        g_scan_check = 1;
+        scan_start();
+    }
+    else if (scanned_now && !library_empty(lib) && library_needs_art(lib)) {
+        fprintf(stderr, "library: finding covers in the background\n");
+        scan_start();
+        ui_toast("Finding album covers. Settings > Library shows how far.", 5000);
+    }
+    else if (s->back_from_usb && s->have > 0 && !s->force_scan) scan_start();
+    /* the last scan cut short (switched off during the first one, say): finished
+     * in the background, or albums and artists stay missing until a rescan */
+    else if (s->have > 0 && !s->force_scan && library_scan_unfinished(lib)) {
+        fprintf(stderr, "library: finishing a scan that was cut short\n");
+        scan_start();
+    }
+    /* compilations, after an update: a song's flag to read, or albums split by artist to join, once */
+    else if (s->have > 0 && !s->force_scan && library_comps_pending(lib)) {
+        fprintf(stderr, "library: looking for compilations since the update\n");
+        scan_start();
+    }
+    /* a library from before some tags (composers): read them in the background, once */
+    else if (s->have > 0 && !s->force_scan && library_needs_tags(lib)) {
+        fprintf(stderr, "library: reading tags added since the last scan\n");
+        scan_start();
+    }
+    /* albums left without a cover by a version that looked in fewer places: once */
+    else if (s->have > 0 && !s->force_scan && library_needs_art(lib)) {
+        fprintf(stderr, "library: looking again for missing covers\n");
+        scan_start();
+    }
+    /* covers kept a file each (0.15.1 and older): moved into the covers' store, once */
+    else if (s->have > 0 && !s->force_scan && library_art_legacy(lib)) {
+        fprintf(stderr, "library: moving covers into the store\n");
+        scan_start();
+    }
+    /* no scan at this start, and the library's names never counted (a scan's end counts them) */
+    if (!g_scan_state && s->have > 0 && !s->force_scan) pack_songs_count_alone();
+}
+
+/* What one event from the keys does: a jack, the volume, Power, charging
+ * mode, the headphones' buttons, USB DAC mode's keys, the interface's (with
+ * the screen off, only the media keys). */
+static void handle_event(const input_event_t *ev)
+{
+    fast_tick_now();                         /* a key may start something to follow */
+    if (ev->kind == IN_JACKS) {
+        jacks_changed(ev->hp, ev->lo);
+    } else if (ev->kind == IN_VOLUME) {
+        volume_step(ev->ui_key);              /* works with the screen off too */
+        if (g_screen_on) screen_activity();
+        else g_last_input = clock_ms32();        /* (use all the same: the idle power-off counts from it) */
+    } else if (ev->kind == IN_POWER_OFF) {
+        power_off("Powering off");
+    } else if (ev->kind == IN_POWER && g_charge_mode) {
+        charge_mode_end();                   /* start as usual */
+    } else if (g_charge_mode && ev->kind == IN_UI) {
+        charge_screen_show();                /* nothing plays in charging mode */
+    } else if (g_charge_mode && ev->kind == IN_MEDIA) {
+        ;                                    /* nor from headphones: Bluetooth ones send Play as they connect */
+    } else if (ev->kind == IN_MEDIA) {
+        media_key(ev->ui_key);                /* the headphones' buttons; the screen stays as it is */
+    } else if (ev->kind == IN_POWER) {
+        int was_on = g_screen_on;
+        LAT("ui: power, screen %s", was_on ? "off" : "on");
+        screen_set(!g_screen_on);
+        LAT("ui: power handled");
+        if (!was_on && wifi_available()) update_announce();
+    } else if (g_relay && ev->kind == IN_UI) {
+        /* USB DAC mode: Back ends it; Play, Prev and Next are the
+         * computer's media keys (also with the screen off) */
+        if (g_screen_on) screen_activity();
+        if (g_screen_on && ev->ui_key == UI_KEY_BACK) usb_dac_mode_end("USB DAC mode ended");
+        else if (ev->ui_key == UI_KEY_OK || ev->ui_key == UI_KEY_PLAY) usb_dac_key(HID_PLAY);
+        else if (ev->ui_key == UI_KEY_NEXT) usb_dac_key(HID_NEXT);
+        else if (ev->ui_key == UI_KEY_PREV) usb_dac_key(HID_PREV);
+    } else if (ev->kind == IN_UI && g_screen_on) {
+        screen_activity();
+        LAT("ui: key %d", ev->ui_key);
+        ui_key((ui_key_t)ev->ui_key);
+        LAT("ui: key %d handled", ev->ui_key);
+    } else if (ev->kind == IN_UI) {
+        /* screen off: only the media keys act (and count as use, for
+         * the idle power-off); Power wakes the screen */
+        int media = ev->ui_key == UI_KEY_OK || ev->ui_key == UI_KEY_PREV || ev->ui_key == UI_KEY_NEXT ||
+                    ev->ui_key == UI_KEY_SEEK_BACK || ev->ui_key == UI_KEY_SEEK_FWD;
+        if (media) g_last_input = clock_ms32();
+        if (ev->ui_key == UI_KEY_OK) ui_key(UI_KEY_PLAY);
+        else if (media) ui_key((ui_key_t)ev->ui_key);
+    }
+}
+
+/* The stop (init's, a restart, USB drive mode): the saves first, then what
+ * runs beside the player, the library closed and the stop marked clean. The
+ * exit code: USB_DRIVE_EXIT for USB drive mode. */
+static int stop_player(player_t *player, engine_t *eng, library_t *lib)
+{
+    LAT("main: stopping");
+
+    fprintf(stderr, "fathom-player: exiting%s\n", g_usb_drive ? " for USB drive mode" : "");
+    /* The saves first (a restart or USB drive mode: the H2 stays on). They
+     * came after the stops below, which can take seconds (the scan joined, the
+     * network drive's stop, USB DAC mode's end), and S90fathom stop kills the
+     * player at 5 s: the settings, the queue and the clean-stop mark lost. */
+    save_state(0);
+    scan_stop();
+    rg_stop();
+    share_shutdown();
+    if (g_relay) usb_dac_mode_end("Stopping");
+    settings_save();       /* (anything those changed; nothing to write otherwise) */
+    if (g_usb_drive) {       /* this screen stays up while the card is lent */
+        screen_set(1);
+        ui_message_screen("USB drive", "Eject the player on your computer, or unplug the cable, to go back to your music.");
+        lv_refr_now(NULL);
+    } else if (!g_powering_off) {
+        DISP(show_last_frame)();
+    }
+    /* The three network workers are told to stop, all of them before the
+     * rest, and waited for at the end. One inside a name lookup (Wi-Fi up,
+     * the router not answering) can't be interrupted for about 5 s; told and
+     * waited for one after another here, they took up to 15 s, and S90fathom
+     * stop kills the player at 5: before the library was closed and the
+     * clean stop marked. */
+    podsync_stop_ask();    /* (a download under way: dropped, its .part removed) */
+    packs_stop_ask();      /* (a pack being fetched: dropped; what it left is cleared by the next fetch) */
+    cf_stop_ask();
+    ricon_stop_ask();      /* (an icon being fetched: dropped) */
+    lf_stop_ask();         /* (lyrics being looked up: dropped) */
+    queue_save();          /* (its place again, should it have moved since: a few bytes) */
+    if (player) player_free(player);
+    if (eng) engine_free(eng);
+    LAT("main: saved, player and engine freed");
+    ui_covers_reader_stop();    /* (nothing reads the library's covers after this) */
+    library_close(lib);
+    LAT("main: library closed");
+    mark_clean_stop();                  /* (it checks the library otherwise) */
+    {   /* The network workers, 2 s between them all: they use nothing closed
+         * above (files on the card and memory of their own: no library, no
+         * player, no UI). One not back by then is left and ends with the
+         * player; what it was writing (a .part, a .tmp) is removed when its
+         * worker next starts. (Unsubscribes still waiting are done here.) */
+        uint32_t t0 = clock_ms32();
+        int back = podsync_stop_wait(2000);
+        int ms = 2000 - (int)(clock_ms32() - t0);
+        back += cf_stop_wait(ms > 0 ? ms : 0);
+        ms = 2000 - (int)(clock_ms32() - t0);
+        back += ricon_stop_wait(ms > 0 ? ms : 0);
+        ms = 2000 - (int)(clock_ms32() - t0);
+        back += packs_stop_wait(ms > 0 ? ms : 0);
+        ms = 2000 - (int)(clock_ms32() - t0);
+        back += lf_stop_wait(ms > 0 ? ms : 0);
+        if (back < 5) fprintf(stderr, "fathom-player: %d of the network's workers not back in 2 s: left\n", 5 - back);
+        LAT("main: network workers stopped");
+    }
+    return g_usb_drive ? USB_DRIVE_EXIT : 0;
 }
 
 int main(int argc, char **argv)
@@ -711,12 +1102,25 @@ int main(int argc, char **argv)
      * Bluetooth start from the card, then a restart into its kernel, so the kernel and
      * its Wi-Fi modules are never from two releases. An unfinished download
      * is removed. (Nothing here goes near the network.) */
-    if (update_resume(CARD_DIR, UPDATE_STAGE) == 1) {
+    int resumed_update = update_resume(CARD_DIR, UPDATE_STAGE);
+    if (resumed_update == 1) {
         sync();
-        if (system("/sbin/reboot") == 0) return 0;
+        if (system("/sbin/reboot") == 0) {
+            /* init stops us (S90fathom stop): waited for, as early_power_off
+             * does. Returning at once was taken by S90fathom's loop for an
+             * exit, and the player started again 2 s later while init was
+             * shutting down. */
+            struct pollfd q = {.fd = g_quit_pipe[0], .events = POLLIN};
+            while (!g_quit) poll(&q, 1, 1000);
+            return 0;
+        }
         fprintf(stderr, "reboot failed\n");
+    } else if (resumed_update == 0) {
+        update_parts_clean();          /* (what an update's copy cut short left) */
     }
     clock_restore();
+    snprintf(g_clock_mark, sizeof g_clock_mark, "%s/clock-last", data);
+    clock_mark_restore();                 /* (the later of the two: a power cut since the last stop) */
     /* HTTPS (radio): certificates checked against the bundle on the card */
     ff_set_ca_file("/mnt/sd/fathom/share/ca-certificates.crt");
     netclock_set_fetcher(clock_from_https);   /* (the time before a secure connection, when unset) */
@@ -781,89 +1185,11 @@ int main(int argc, char **argv)
     }
     boot_started();
 
-    /* Library: database and cover cache live next to the music, on the card. */
-    char db[512], art[512];
-    mkdir(data, 0755);
-    snprintf(db, sizeof db, "%s/library.db", data);
-    snprintf(art, sizeof art, "%s/art", data);
-    mkdir(art, 0755);
-    tags_set_exact_mp3_length(0);   /* SD card: don't read whole MP3s for their length */
-    tags_set_max_picture(FATHOM_ART_MAX_FILE);   /* embedded covers held in RAM */
-    library_set_trying_dir("/tmp");               /* (a file that kills the player: not read again for ever) */
-    library_set_trying_keep(data);                /* (and one that takes the H2 down with it: known after the restart) */
-    reader_set_helper("/proc/self/exe");          /* (and one that would: read by a helper, which goes in the player's place) */
-    /* The last stop: clean if the player left its marker on the way out (below,
-     * at the end of main); not, after a power cut, a forced power-off or a
-     * crash. Then the library is checked once the player is up. */
-    char clean_mark[600], rebuild_mark[600], bad_db[600];
-    snprintf(clean_mark, sizeof clean_mark, "%s/stopped-cleanly", data);
-    snprintf(rebuild_mark, sizeof rebuild_mark, "%s.rebuild", db);
-    snprintf(bad_db, sizeof bad_db, "%s.bad", db);
-    int unclean = unlink(clean_mark) != 0 && access(db, F_OK) == 0;
-    if (access(rebuild_mark, F_OK) == 0) {            /* found damaged last time: set aside, a new one scanned */
-        fprintf(stderr, "library: damaged: set aside as %s, rebuilt\n", bad_db);
-        library_set_aside(db);                       /* (its plays owed to the new one: library_import_owed) */
-        unlink(rebuild_mark);
-        sync();
-        unclean = 0;
-    }
-    int64_t upgrade_songs = library_upgrade_needed(db);
-    upgrade_ui_t upgrade = {0};
-    if (upgrade_songs >= UPGRADE_SCREEN_SONGS) upgrade_screen_open(&upgrade, upgrade_songs, &themes[theme], theme_fonts);
-    library_t *lib = library_open(db, art);
-    if (upgrade.scr) upgrade_screen_close(&upgrade, lib, upgrade_songs);
-    LAT("main: library open");
-    if (!lib && access(db, F_OK) == 0 && !library_file_damaged(db)) {
-        /* It didn't open, and the file is a sound database (or that can't be
-         * told): no memory at that moment, or the card not answering. Tried
-         * again, and the file left where it is. (Any failure to open set it
-         * aside as damaged: a new library, the music all read again, and
-         * the plays to bring over.) */
-        fprintf(stderr, "library: cannot open %s, and it isn't damaged: trying again\n", db);
-        for (int i = 0; i < 3 && !lib; i++) {
-            sleep(1);
-            lib = library_open(db, art);
-        }
-    } else if (!lib) {
-        /* It can't be opened: not a database any more (a damaged card), or
-         * the card can't be written. Leaving here meant being started again
-         * every 2 s for ever, the logo on the screen and no key served. The
-         * file is set aside (library.db.bad) and a new library started: the
-         * music is scanned again; play counts and favourites are in the old
-         * file. If that can't be done either, the card is the trouble: said,
-         * and Power turns the H2 off. */
-        fprintf(stderr, "library: cannot open %s: set aside\n", db);
-        library_set_aside(db);
-        sync();
-        lib = library_open(db, art);
-    }
-    if (!lib) {
-        fprintf(stderr, "library: cannot make a new one either: the card?\n");
-        card_unusable_screen(&themes[theme], theme_fonts);   /* (it doesn't come back) */
-    }
-    char pl_dir[600];
-    snprintf(pl_dir, sizeof pl_dir, "%s/playlists", data);   /* your own playlists: never in the music folder */
-    library_set_playlist_dir(lib, pl_dir);
-    char found[600];
-    snprintf(found, sizeof found, "%s/covers", data);   /* (every library handle: scans use them too) */
-    library_set_found_covers(found);
-    fast_walk_setup(lib, music);
-    int have = !library_empty(lib);      /* (not listing them all: 2.9 s for 50,000 songs on the H2) */
+    start_t st = {.force_scan = force_scan};
+    library_set_before_upgrade(player_library_upgrade);   /* (an update's new player: no going back once it has) */
+    library_t *lib = start_library(data, music, &themes[theme], theme_fonts, &st);
+    int have = st.have;
     char usb_msg[128];
-    /* back from USB drive mode, or the card taken out and put back (fathom-sdcard) */
-    int back_from_usb = take_tmp_file("/tmp/fathom-rescan", usb_msg, sizeof usb_msg) == 0;
-    snprintf(g_db_path, sizeof g_db_path, "%s", db);
-    snprintf(g_art_path, sizeof g_art_path, "%s", art);
-    snprintf(g_pl_path, sizeof g_pl_path, "%s", pl_dir);
-    /* Nothing to show yet: scan first, with progress. (After USB drive mode,
-     * new music is looked for in the background, once the UI is up.) */
-    if (force_scan || have <= 0)
-        scan_with_progress(lib, music, &themes[theme], theme_fonts);
-    /* Plays and favourites from a library set aside, once the music is all
-     * read again: now, or after the scan that finishes it, at a later start
-     * if need be. (Only here, and only in the run that set it aside: a first
-     * scan left with Power held never brought them over.) */
-    library_import_owed(lib);
 
     /* The engine's output: a router to the ALSA output (the H2's DAC, USB DACs)
      * or Bluetooth (bluez-alsa, when it's on the card). */
@@ -884,7 +1210,18 @@ int main(int argc, char **argv)
     g_player = player;
     snprintf(g_queue_path, sizeof g_queue_path, "%s/queue.txt", data);
     LAT("main: engine");
-    int resumed = player && player_restore(player, g_queue_path) == 0;   /* paused where it was */
+    /* Paused where it was. Not over a library new at this start (set aside as
+     * damaged, deleted, or not there before): its songs are numbered from 1
+     * again, and the saved queue's ids would name other songs. The queue is
+     * dropped then. (player_restore also checks a few of the queue's songs by
+     * path: a library swapped by hand.) */
+    if (have <= 0) {
+        char qpos[620];
+        snprintf(qpos, sizeof qpos, "%s.pos", g_queue_path);
+        if (unlink(g_queue_path) == 0) fprintf(stderr, "player: a new library: the saved queue dropped\n");
+        unlink(qpos);
+    }
+    int resumed = player && have > 0 && player_restore(player, g_queue_path) == 0;
     if (player) g_queue_saved_seq = player_seq(player);
 
     lv_obj_t *main_scr = lv_obj_create(NULL);   /* the UI gets a fresh screen; the splash goes */
@@ -901,6 +1238,9 @@ int main(int argc, char **argv)
     static ui_hooks_t hooks = {
         .brightness = hook_brightness, .screen_timeout = hook_timeout, .fonts = ui_theme_fonts,
         .icon = ui_theme_icon,
+        .font_px = ui_theme_font_px,
+        .picture = ui_theme_picture,
+        .theme_applied = ui_theme_applied,
         .dac_filter_name = dac_filter_name, .dac_filter_next = dac_filter_next,
         .sound_value = hook_sound_value, .sound_adjust = hook_sound_adjust,
         .pure_toggle = hook_pure_toggle, .signal_path = hook_signal_path,
@@ -910,79 +1250,18 @@ int main(int argc, char **argv)
         .rescan = rescan, .scan_progress = hook_scan_progress, .restart = restart_player, .usb_drive = usb_drive, .usb_dac = usb_dac_mode, .about = about,
         .clock_set = clock_set_by_hand,
         .eq_list = hook_eq_list, .eq_set = hook_eq_set, .eq_get = hook_eq_get, .eq_put = hook_eq_put,
-        .eq_preview = hook_eq_preview, .eq_remove = hook_eq_remove,
+        .eq_preview = hook_eq_preview, .eq_remove = hook_eq_remove, .eq_rename = hook_eq_rename,
         .theme_save = hook_theme_save, .themes_reload = hook_themes_reload, .theme_remove = hook_theme_remove,
     };
-    if (bt_available() && out_is_alsa) {
-        hooks.bt_state = bt_ui_state;
-        hooks.bt_devices = bt_ui_devices;
-        hooks.bt_do = bt_ui_toggle_or_do;
-        bt_init(settings_get_int("bluetooth.on", 0), settings_get("bluetooth.last", ""));
-    }
-    LAT("main: bluetooth");
-    if (wifi_available()) {
-        hooks.wifi_state = wifi_ui_state;
-        hooks.wifi_networks = wifi_ui_networks;
-        hooks.wifi_do = wifi_ui_do;
-        hooks.wifi_wake = wifi_wake;
-        /* fathom/wifi.txt: networks typed on a computer; Wi-Fi on to save them */
-        char wtxt[700];
-        snprintf(wtxt, sizeof wtxt, "%s/wifi.txt", data);
-        int import = access(wtxt, F_OK) == 0;
-        if (import && !settings_get_int("wifi.on", 0)) settings_set_int("wifi.on", 1);
-        wifi_init(settings_get_int("wifi.on", 0));
-        if (import) wifi_import(wtxt);
-        LAT("main: wifi");
-        http_set_version(FATHOM_VERSION);
-        updater_init(CARD_DIR, FATHOM_VERSION, settings_get("update.api", ""));   /* (a test server's) */
-        if (!update_is_newer(settings_get("update.found", ""), FATHOM_VERSION) && settings_get("update.found", "")[0])
-            settings_set("update.found", "");    /* installed since */
-        hooks.update_state = updater_ui_state;
-        hooks.update_do = hook_update_do;
-        hooks.packs_state = hook_packs_state;   /* (with the updater: both need the card and the network) */
-        hooks.packs_do = hook_packs_do;
-        LAT("main: updater");
-        if (share_available()) {
-            hooks.share_state = share_ui_state;
-            hooks.share_do = hook_share_do;
-            int on = settings_get_int("share.on", 0);
-            share_init(music, on, share_password(0));
-        }
-    }
-    LAT("main: share");
-    if (ssh_available()) {           /* root's password is set whether SSH is on or off */
-        hooks.ssh_state = ssh_ui_state;
-        hooks.ssh_do = hook_ssh_do;
-        ssh_init(settings_get_int("ssh.on", 0), made_up_password("ssh.password", 0));
-    }
-    LAT("main: net, ssh");
-    uninstaller_init(CARD_DIR);
-    hooks.uninstall_state = uninstaller_ui_state;
-    hooks.uninstall_do = hook_uninstall_do;
-    if (player) {
-        hooks.radio_stations = hook_radio_stations;
-        hooks.radio_ready = hook_radio_ready;
-        hooks.radio_add = hook_radio_add;
-        hooks.radio_remove = hook_radio_remove;
-        char pods[600];
-        snprintf(pods, sizeof pods, "%s/podcasts", data);
-        if (podsync_start(pods) == 0) hooks.podcast_opml = hook_podcast_opml;
-        char covers[600];                /* covers found online (Find cover): on the card, never beside the music */
-        snprintf(covers, sizeof covers, "%s/covers", data);
-        cf_start(covers);
-        char lyr[600];                   /* lyrics found online (a song's menu > Lyrics): there too */
-        snprintf(lyr, sizeof lyr, "%s/lyrics", data);
-        lf_start(lyr);
-        char icons[600];                 /* your radio stations' logos, kept small (fetched when Home > Radio reads the list) */
-        snprintf(icons, sizeof icons, "%s/radio-icons", data);
-        ricon_start(icons);
-    }
+    start_services(&hooks, data, music, out_is_alsa, player != NULL);
     LAT("main: podcasts, covers");
     g_lib = lib;
     g_music = music;
     int filter = settings_get_int("sound.dac_filter", -1);   /* the DAC filter chosen last time */
     if (filter >= 0) mixer_enum_set(HW_CTL, DAC_FILTER, filter);
+    hooks.screen_copy = disp_drm_copy;   /* (a slide's picture of what was there: copied, not drawn again) */
     ui_set_hooks(&hooks);
+    ui_covers_reader_start();   /* (covers met while the wheel spins: read meanwhile) */
     route_apply(0);                    /* the output's name: the first route_apply() came before the UI */
     LAT("main: hooks");
     ui_set_theme(theme);
@@ -1002,9 +1281,9 @@ int main(int argc, char **argv)
     /* The time zone, asked once if none is set: a fresh install after its welcome and its first
      * scan, an update (the first start of another version over a library) after What's new.
      * ui_ask_time_zone waits until neither is over the screen. */
-    int updated = have > 0 && strcmp(settings_get("version.started", ""), FATHOM_VERSION) != 0;
-    if (have <= 0 || updated) ui_ask_time_zone();
-    if (strcmp(settings_get("version.started", ""), FATHOM_VERSION)) {
+    int other_version = strcmp(settings_get("version.started", ""), FATHOM_VERSION) != 0;
+    if (have <= 0 || other_version) ui_ask_time_zone();
+    if (other_version) {
         settings_set("version.started", FATHOM_VERSION);
         settings_save();
     }
@@ -1015,6 +1294,7 @@ int main(int argc, char **argv)
     g_batlog_on = 1;
     poll_battery(NULL);
     usb_dac_poll(NULL);
+    usb_dac_leftover();              /* (the port as a DAC still, from a player that stopped in USB DAC mode) */
     g_usb_was = usb_on_computer();   /* already plugged in at start: don't ask */
     LAT("main: screen, battery");
     eq_apply();
@@ -1041,98 +1321,23 @@ int main(int argc, char **argv)
     ui_set_music_missing(access(music, F_OK) != 0);
     boot_markers();                      /* (up: an update's kernel worked) */
     if (uninstaller_pending()) ui_toast("Uninstall Fathom is ready: Settings > About", 5000);
-    int scanned_now = force_scan || have <= 0;       /* (the first scan ran on its screen: its covers are still to find) */
-    if (unclean && !scanned_now) {
-        fprintf(stderr, "library: the last stop wasn't clean: checking it\n");
-        g_scan_check = 1;
-        scan_start();
-    }
-    else if (scanned_now && !library_empty(lib) && library_needs_art(lib)) {
-        fprintf(stderr, "library: finding covers in the background\n");
-        scan_start();
-        ui_toast("Finding album covers. Settings > Library shows how far.", 5000);
-    }
-    else if (back_from_usb && have > 0 && !force_scan) scan_start();
-    /* the last scan cut short (switched off during the first one, say): finished
-     * in the background, or albums and artists stay missing until a rescan */
-    else if (have > 0 && !force_scan && library_scan_unfinished(lib)) {
-        fprintf(stderr, "library: finishing a scan that was cut short\n");
-        scan_start();
-    }
-    /* compilations, after an update: a song's flag to read, or albums split by artist to join, once */
-    else if (have > 0 && !force_scan && library_comps_pending(lib)) {
-        fprintf(stderr, "library: looking for compilations since the update\n");
-        scan_start();
-    }
-    /* a library from before some tags (composers): read them in the background, once */
-    else if (have > 0 && !force_scan && library_needs_tags(lib)) {
-        fprintf(stderr, "library: reading tags added since the last scan\n");
-        scan_start();
-    }
-    /* albums left without a cover by a version that looked in fewer places: once */
-    else if (have > 0 && !force_scan && library_needs_art(lib)) {
-        fprintf(stderr, "library: looking again for missing covers\n");
-        scan_start();
-    }
-    /* covers kept a file each (0.15.1 and older): moved into the covers' store, once */
-    else if (have > 0 && !force_scan && library_art_legacy(lib)) {
-        fprintf(stderr, "library: moving covers into the store\n");
-        scan_start();
-    }
-    /* no scan at this start, and the library's names never counted (a scan's end counts them) */
-    if (!g_scan_state && have > 0 && !force_scan) pack_songs_count_alone();
+    startup_scan(lib, &st);
 
     LAT("main: loop");
+    player_started();                /* (an update's new player: it got here, S90fathom keeps it) */
     sh_home_shown();                 /* (the radios', SSH's and the network drive's workers: their first work now) */
     struct pollfd pfd[INPUT_MAX_POLL + 1];
     while (!g_quit) {
         input_event_t ev;
+        /* A frame between keys: steps of the wheel coming faster than each is
+         * handled (a fast spin: a step every 30 ms, each 32 ms of work before
+         * rows moved with what they show) were all taken before anything was
+         * drawn, 6 frames in 4 s (2026-11-30). After a frame's worth of keys,
+         * the screen is drawn and the rest taken after. */
+        int64_t keys_t0 = clock_us();
         while (input_next(&ev, clock_ms32())) {
-            fast_tick_now();                         /* a key may start something to follow */
-            if (ev.kind == IN_JACKS) {
-                jacks_changed(ev.hp, ev.lo);
-            } else if (ev.kind == IN_VOLUME) {
-                volume_step(ev.ui_key);              /* works with the screen off too */
-                if (g_screen_on) screen_activity();
-                else g_last_input = clock_ms32();        /* (use all the same: the idle power-off counts from it) */
-            } else if (ev.kind == IN_POWER_OFF) {
-                power_off("Powering off");
-            } else if (ev.kind == IN_POWER && g_charge_mode) {
-                charge_mode_end();                   /* start as usual */
-            } else if (g_charge_mode && ev.kind == IN_UI) {
-                charge_screen_show();                /* nothing plays in charging mode */
-            } else if (g_charge_mode && ev.kind == IN_MEDIA) {
-                ;                                    /* nor from headphones: Bluetooth ones send Play as they connect */
-            } else if (ev.kind == IN_MEDIA) {
-                media_key(ev.ui_key);                /* the headphones' buttons; the screen stays as it is */
-            } else if (ev.kind == IN_POWER) {
-                int was_on = g_screen_on;
-                LAT("ui: power, screen %s", was_on ? "off" : "on");
-                screen_set(!g_screen_on);
-                LAT("ui: power handled");
-                if (!was_on && wifi_available()) update_announce();
-            } else if (g_relay && ev.kind == IN_UI) {
-                /* USB DAC mode: Back ends it; Play, Prev and Next are the
-                 * computer's media keys (also with the screen off) */
-                if (g_screen_on) screen_activity();
-                if (g_screen_on && ev.ui_key == UI_KEY_BACK) usb_dac_mode_end("USB DAC mode ended");
-                else if (ev.ui_key == UI_KEY_OK || ev.ui_key == UI_KEY_PLAY) usb_dac_key(HID_PLAY);
-                else if (ev.ui_key == UI_KEY_NEXT) usb_dac_key(HID_NEXT);
-                else if (ev.ui_key == UI_KEY_PREV) usb_dac_key(HID_PREV);
-            } else if (ev.kind == IN_UI && g_screen_on) {
-                screen_activity();
-                LAT("ui: key %d", ev.ui_key);
-                ui_key((ui_key_t)ev.ui_key);
-                LAT("ui: key %d handled", ev.ui_key);
-            } else if (ev.kind == IN_UI) {
-                /* screen off: only the media keys act (and count as use, for
-                 * the idle power-off); Power wakes the screen */
-                int media = ev.ui_key == UI_KEY_OK || ev.ui_key == UI_KEY_PREV || ev.ui_key == UI_KEY_NEXT ||
-                            ev.ui_key == UI_KEY_SEEK_BACK || ev.ui_key == UI_KEY_SEEK_FWD;
-                if (media) g_last_input = clock_ms32();
-                if (ev.ui_key == UI_KEY_OK) ui_key(UI_KEY_PLAY);
-                else if (media) ui_key((ui_key_t)ev.ui_key);
-            }
+            handle_event(&ev);
+            if (clock_us() - keys_t0 >= 12000) break;   /* (the rest after this frame: input_pending) */
         }
         uint32_t wait = lv_timer_handler();
         if (g_shot) { g_shot = 0; screen_shot(); }
@@ -1149,63 +1354,12 @@ int main(int argc, char **argv)
         int lp = input_timeout(clock_ms32());
         int timeout = wait > 1000 ? 1000 : (int)wait;
         if (lp >= 0 && lp < timeout) timeout = lp;
+        if (input_pending()) timeout = 0;      /* (keys left for after the frame) */
         int npfd = input_pollfds(pfd, INPUT_MAX_POLL);   /* devices come and go (headphones) */
         if (g_quit_pipe[0] >= 0) pfd[npfd++] = (struct pollfd){.fd = g_quit_pipe[0], .events = POLLIN};   /* (a stop: on_signal) */
+        int64_t ts = clock_us();
         poll(pfd, (nfds_t)npfd, timeout);
+        ui_waited(UI_WAIT_SLEEP, (long)(clock_us() - ts));
     }
-    LAT("main: stopping");
-
-    fprintf(stderr, "fathom-player: exiting%s\n", g_usb_drive ? " for USB drive mode" : "");
-    scan_stop();
-    rg_stop();
-    share_shutdown();
-    if (g_relay) usb_dac_mode_end("Stopping");
-    if (g_usb_drive) {       /* this screen stays up while the card is lent */
-        screen_set(1);
-        ui_message_screen("USB drive", "Eject the player on your computer, or unplug the cable, to go back to your music.");
-        lv_refr_now(NULL);
-    } else if (!g_powering_off) {
-        DISP(show_last_frame)();
-    }
-    if (g_batlog_on) batlog_flush(&g_batlog);   /* (a restart or USB drive mode: the H2 stays on) */
-    clock_save();
-    settings_save();
-    ui_save_state();       /* (where a podcast episode was left) */
-    /* The three network workers are told to stop, all of them before the
-     * rest, and waited for at the end. One inside a name lookup (Wi-Fi up,
-     * the router not answering) can't be interrupted for about 5 s; told and
-     * waited for one after another here, they took up to 15 s, and S90fathom
-     * stop kills the player at 5: before the library was closed and the
-     * clean stop marked. */
-    podsync_stop_ask();    /* (a download under way: dropped, its .part removed) */
-    packs_stop_ask();      /* (a pack being fetched: dropped; what it left is cleared by the next fetch) */
-    cf_stop_ask();
-    ricon_stop_ask();      /* (an icon being fetched: dropped) */
-    lf_stop_ask();         /* (lyrics being looked up: dropped) */
-    queue_save();
-    if (player) player_free(player);
-    if (eng) engine_free(eng);
-    LAT("main: saved, player and engine freed");
-    library_close(lib);
-    LAT("main: library closed");
-    mark_clean_stop();                  /* (it checks the library otherwise) */
-    {   /* The network workers, 2 s between them all: they use nothing closed
-         * above (files on the card and memory of their own: no library, no
-         * player, no UI). One not back by then is left and ends with the
-         * player; what it was writing (a .part, a .tmp) is removed when its
-         * worker next starts. (Unsubscribes still waiting are done here.) */
-        uint32_t t0 = clock_ms32();
-        int back = podsync_stop_wait(2000);
-        int ms = 2000 - (int)(clock_ms32() - t0);
-        back += cf_stop_wait(ms > 0 ? ms : 0);
-        ms = 2000 - (int)(clock_ms32() - t0);
-        back += ricon_stop_wait(ms > 0 ? ms : 0);
-        ms = 2000 - (int)(clock_ms32() - t0);
-        back += packs_stop_wait(ms > 0 ? ms : 0);
-        ms = 2000 - (int)(clock_ms32() - t0);
-        back += lf_stop_wait(ms > 0 ? ms : 0);
-        if (back < 5) fprintf(stderr, "fathom-player: %d of the network's workers not back in 2 s: left\n", 5 - back);
-        LAT("main: network workers stopped");
-    }
-    return g_usb_drive ? USB_DRIVE_EXIT : 0;
+    return stop_player(player, eng, lib);
 }

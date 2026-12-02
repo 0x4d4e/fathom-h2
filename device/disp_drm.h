@@ -15,6 +15,9 @@ void disp_drm_set_backlight_raw(int value);
  * it only copies and makes one ioctl, so it is safe in a signal handler. */
 void disp_drm_set_last_frame(const uint16_t *rgb565);
 void disp_drm_show_last_frame(void);
+/* The screen as LVGL last drew it (direct mode: its own buffer), rows y to y+h-1,
+ * the whole width, RGB565 into dst (stride bytes a row): 0, or -1 */
+int  disp_drm_copy(int y, int h, uint16_t *dst, int stride);
 int  disp_drm_backlight_max(void);
 
 #endif

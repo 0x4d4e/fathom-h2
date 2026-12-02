@@ -26,6 +26,14 @@ start|restart|reload)
             [ -w "$p" ] && echo "$v" > "$p"
         done < "$f"
     done
+    # Not sysctls (review-kernel.md 1.4, 3.2):
+    # - each slab cache kept 5 empty slabs for good (8-32 KB each), whatever memory was left:
+    #   none kept (~150 KB back at rest, more after a peak)
+    for c in /sys/kernel/slab/*/min_partial; do echo 0 > "$c"; done 2>/dev/null
+    # - one request to the card could be 4 MB (a song read ahead), ~200 ms the card is
+    #   busy with it while a cover or the library waits: 256 KB (~13 ms), ~2 % slower in bulk
+    q=/sys/block/mmcblk0/queue/max_sectors_kb
+    [ -w $q ] && echo 256 > $q
     ;;
 esac
 exit 0

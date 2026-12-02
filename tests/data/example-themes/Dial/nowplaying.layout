@@ -1,0 +1,100 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Dial's Now Playing: the song at the top, and under it a tuner's display. The
+; scale is a picture; the needle is the progress bar's knob, and the bar under
+; it is drawn in the display's own colour, so only the needle shows.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[cover art]
+x = 14
+y = 10
+size = 96
+radius = 6
+shadow = none
+
+[text title]
+x = 122
+y = 10
+w = 186
+lines = 2
+text = {title}
+font = title
+color = text
+
+[text artist]
+x = 122
+y = 66
+w = 186
+text = {artist}
+font = body
+color = artist
+overflow = scroll
+
+[text album]
+x = 122
+y = 92
+w = 186
+text = {album}
+font = meta
+color = album
+overflow = scroll
+
+[image glass]
+x = 14
+y = 116
+file = glass.png
+
+[image scale]
+x = 20
+y = 126
+file = scale.png
+opacity.paused = 55
+
+[progress needle]
+x = 20
+y = 147
+w = 280
+h = 1
+style = bar
+radius = 0
+color = #2A1C10
+bg = #2A1C10
+marker_color = text
+knob = needle.png
+
+[text position]
+x = 14
+y = 182
+text = {position}
+font = body
+color = signal
+
+[text remaining]
+right = 14
+y = 182
+text = {remaining}
+font = body
+color = text_muted
+when = !radio
+
+[text state]
+right = 14
+y = 182
+text = {state}
+font = body
+color = signal
+when = radio
+
+[text kind]
+x = 100
+y = 185
+w = 120
+align = center
+text = {format}
+font = meta
+color = info
+gives_way_to = state

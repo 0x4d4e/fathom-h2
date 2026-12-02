@@ -53,6 +53,7 @@ docker/run.sh sh -c '
     for t in $tests; do cp $OUT/$t $stage/; done
     cp assets/radio.txt $stage/assets/
     cp -R assets/themes $stage/assets/
+    cp -R assets/layouts $stage/assets/
     cp -R tests/fixtures tests/tls tests/data $stage/tests/
     # their shared libraries, and those libraries own
     needed() { $H/bin/mipsel-buildroot-linux-musl-readelf -d "$@" | sed -n "s/.*NEEDED.*\[\(.*\)\]/\1/p" | sort -u; }

@@ -35,6 +35,11 @@ long http_get_result(size_t n, int64_t total, int cut, int failed, int aborted)
     return (long)n;
 }
 
+int http_over_cap(uint64_t done, int64_t total, uint64_t most)
+{
+    return most && (done > most || (total > 0 && (uint64_t)total > most));
+}
+
 int http_too_slow(http_slow_t *w, uint64_t done, int64_t now_ms)
 {
     int64_t ms = now_ms - w->since_ms;
@@ -148,6 +153,12 @@ static int card_nearly_full(FILE *f)
 int64_t http_download(const char *url, const char *path, http_progress_fn progress, void *ctx,
                       const volatile int *abort)
 {
+    return http_download_cap(url, path, 0, progress, ctx, abort);
+}
+
+int64_t http_download_cap(const char *url, const char *path, uint64_t most, http_progress_fn progress, void *ctx,
+                          const volatile int *abort)
+{
     int gone = 0;
     watch_t w = {abort, clock_ms() + HTTP_SLOW_MS};
     AVIOContext *pb = open_url(url, &w, &gone, 1);
@@ -169,8 +180,10 @@ int64_t http_download(const char *url, const char *path, http_progress_fn progre
     uint64_t done = 0;
     int ok = 1, card = 0;                            /* card: what failed was the card (HTTP_ERR_*), not the network */
     int slow = 0;                                    /* given up for its speed (http.h) */
+    int big = http_over_cap(0, total, most);         /* more than asked for: said by the server, or sent */
     http_slow_t speed = {clock_ms(), 0};
-    for (;;) {
+    if (big) ok = 0;
+    while (ok) {
         /* (a chunk not here within the minute is under the least speed by
          * itself, whatever came before: its read is cut there) */
         w.until_ms = clock_ms() + HTTP_SLOW_MS;
@@ -178,6 +191,7 @@ int64_t http_download(const char *url, const char *path, http_progress_fn progre
         if (k == AVERROR_EOF || k == 0) break;
         slow = clock_ms() >= w.until_ms;
         if (k < 0 || slow || (abort && *abort)) { ok = 0; break; }
+        if (http_over_cap(done + (uint64_t)k, total, most)) { ok = 0; big = 1; break; }
         if (fwrite(chunk, 1, (size_t)k, f) != (size_t)k) { ok = 0; card = HTTP_ERR_WRITE; break; }
         done += (uint64_t)k;
         if (http_too_slow(&speed, done, clock_ms())) { ok = 0; slow = 1; break; }
@@ -200,6 +214,8 @@ int64_t http_download(const char *url, const char *path, http_progress_fn progre
     avio_closep(&pb);
     free(chunk);
     if (slow) fprintf(stderr, "http: download given up: under %d KB/s for a minute\n", HTTP_SLOW_BPS / 1024);
+    if (big) fprintf(stderr, "http: download given up: over the %llu bytes expected\n", (unsigned long long)most);
+    if (big && !card) card = HTTP_ERR_TOO_BIG;
     if (fclose(f) && ok) { ok = 0; card = HTTP_ERR_WRITE; }
     if (ok && total > 0 && done != (uint64_t)total) ok = 0;   /* cut short */
     if (ok && file_replace(part, path)) { ok = 0; card = HTTP_ERR_WRITE; }
@@ -221,6 +237,13 @@ int64_t http_download(const char *url, const char *path, http_progress_fn progre
 {
     (void)url; (void)path; (void)progress; (void)ctx; (void)abort;
     return -1;
+}
+
+int64_t http_download_cap(const char *url, const char *path, uint64_t most, http_progress_fn progress, void *ctx,
+                          const volatile int *abort)
+{
+    (void)most;
+    return http_download(url, path, progress, ctx, abort);
 }
 
 #endif
@@ -263,9 +286,16 @@ long http_get_retry(const char *url, char *buf, size_t cap, const volatile int *
 int64_t http_download_retry(const char *url, const char *path, http_progress_fn progress, void *ctx,
                             const volatile int *abort)
 {
+    return http_download_retry_cap(url, path, 0, progress, ctx, abort);
+}
+
+int64_t http_download_retry_cap(const char *url, const char *path, uint64_t most, http_progress_fn progress,
+                                void *ctx, const volatile int *abort)
+{
     int64_t n = -1;
     for (int i = 0; i < 3; i++) {
-        n = (g_download_once ? g_download_once : http_download)(url, path, progress, ctx, abort);
+        n = g_download_once ? g_download_once(url, path, progress, ctx, abort)   /* (the tests' try: no cap) */
+                            : http_download_cap(url, path, most, progress, ctx, abort);
         if (n != -1 || i == 2 || wait_or_abort(g_wait_ms[i], abort)) break;
         fprintf(stderr, "http: %s: trying again\n", url);
     }

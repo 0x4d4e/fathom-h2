@@ -36,6 +36,7 @@ static struct {
     char music[512];
     int want, wifi, restart;
     int down;                   /* share_shutdown: the player is going, nothing is started again */
+    int tried;                  /* the worker has started lighttpd (or tried) this session */
     unsigned kick;              /* +1 with each of the above changed: the worker looks */
     char password[32];
     /* what the UI sees */
@@ -179,7 +180,11 @@ static void *worker(void *arg)
                 failed = what == SH_GIVE_UP;
             }
         }
-        if (want && wifi && !running && !failed) {
+        pthread_mutex_lock(&S.mu);
+        int go = want && wifi && !running && !failed && !S.down;   /* (going: not started now, share_shutdown is past its stop) */
+        if (go) S.tried = 1;
+        pthread_mutex_unlock(&S.mu);
+        if (go) {
             set_state(UI_SHARE_STARTING);
             if (start(music, pass) == 0) {
                 running = 1;
@@ -288,6 +293,11 @@ void share_shutdown(void)
     if (!share_available()) return;
     pthread_mutex_lock(&S.mu);
     S.down = 1;                 /* (before it's stopped: the worker's look must not take it for gone) */
+    int tried = S.tried;
     pthread_mutex_unlock(&S.mu);
-    stop();
+    /* Never started this session (the drive off: nearly always): nothing to
+     * stop. fathom-share off waits up to 3 s for lighttpd and syncs the card,
+     * and the stop's saves came after it; S90fathom kills the player at 5 s.
+     * (One left by a player that crashed was stopped by the worker's start.) */
+    if (tried) stop();
 }

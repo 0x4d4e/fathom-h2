@@ -1,0 +1,29 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Home with four tall rows and large names.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[list]
+rows = 4
+gap = 6
+margin = 8
+font = 26
+value_font = body
+
+[selection]
+style = pill
+bg = select_bg
+radius = 12
+
+[box mark]
+x = 8
+y = 6
+w = 4
+h = 35
+bg = signal
+radius = 2
+when = current

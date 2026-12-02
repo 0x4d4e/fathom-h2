@@ -37,22 +37,29 @@ void fast_walk_setup(library_t *lib, const char *music)
     if (best_dev[0]) library_set_fast_walk(lib, best_dev, best_mnt);
 }
 
-/* The card's free space, asked once in the background soon after the start: the
- * FAT driver doesn't trust the count kept on the card, so the first statvfs()
- * after a mount reads the whole FAT (15 MB on a 128 GB card: 1.9 s at start-up),
- * and Settings > About, usually the first to ask, stalled for it. Counted, the
- * kernel keeps it up to date; About's later asks take a millisecond. (The player
- * starts again after USB drive mode and when the card comes back: asked again.) */
-static volatile int g_free_counted;   /* that first count is done: asking is quick from now on */
+/* The card's free space, asked in the background: the FAT driver doesn't trust
+ * the count kept on the card, so the first statvfs() after a mount reads the
+ * whole FAT (15 MB on a 128 GB card: 1.9 s at start-up), and Settings > About,
+ * usually the first to ask, stalled for it. Counted, the kernel keeps it up to
+ * date and About's later asks take a millisecond. The minute's check for a
+ * full card asks here too, not on the UI's thread: even counted, a statvfs()
+ * waits for the driver's lock while the card is being written, 160-180 ms on
+ * the 50,000-song test library under memory pressure (a frame dropped every
+ * minute while scrolling, 2026-12-01). (The player starts again after USB drive
+ * mode and when the card comes back: asked again.) */
+static volatile long g_free_kb = -1;   /* the last count, KB (-1: none yet; a long, read whole on the H2) */
 
 static void *free_space_thread(void *arg)
 {
     (void)arg;
     thread_nice(19);                    /* below the music and the UI */
     sleep(15);                                                    /* (after the start's own reading) */
-    struct statvfs st;
-    statvfs(g_music ? g_music : CARD_DIR, &st);
-    g_free_counted = 1;
+    for (;;) {
+        struct statvfs st;
+        if (statvfs(g_music ? g_music : CARD_DIR, &st) == 0)
+            g_free_kb = (long)((unsigned long long)st.f_bavail * st.f_frsize / 1024);
+        sleep(60);
+    }
     return NULL;
 }
 
@@ -63,20 +70,17 @@ void free_space_warm(void)
 
 /* The card is full (under 2 MB free): settings, the queue's place and new music
  * can't be saved, which went unsaid. Said once a session, with the screen on
- * (a toast behind a dark screen is never read). Not before the free space has
- * been counted: until then the question reads the whole FAT, on this thread. */
-#define CARD_FULL_BYTES (2 * 1024 * 1024)
+ * (a toast behind a dark screen is never read). From the background count
+ * above: nothing asked of the card on this thread. */
+#define CARD_FULL_KB (2 * 1024)
 
 void card_full_check(void)
 {
     static int said;
-    struct statvfs st;
-    if (said || !g_screen_on || !g_free_counted) return;
-    if (statvfs(g_music ? g_music : CARD_DIR, &st) != 0) return;
-    unsigned long long free_b = (unsigned long long)st.f_bavail * st.f_frsize;
-    if (free_b >= CARD_FULL_BYTES) return;
+    long free_kb = g_free_kb;
+    if (said || !g_screen_on || free_kb < 0 || free_kb >= CARD_FULL_KB) return;
     said = 1;
-    fprintf(stderr, "card: full (%llu KB free): settings and new music can't be saved\n", free_b / 1024);
+    fprintf(stderr, "card: full (%ld KB free): settings and new music can't be saved\n", free_kb);
     ui_toast("The card is full, so settings and new music can't be saved. Make room on a computer.", 8000);
 }
 

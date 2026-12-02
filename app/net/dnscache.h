@@ -36,6 +36,14 @@ void dnscache_freeaddrinfo(struct addrinfo *ai, dns_free_fn real_free);
  * at once; the rest dropped. */
 void dnscache_prefetch_url(const char *url);
 
+/* Everything kept forgotten: Wi-Fi joined a network or got a new address
+ * (device/wifi.c). Names answered on the last network (a hotel's captive
+ * portal answers every name with its own address; a name only a phone's
+ * hotspot or only the home router resolves) aren't given on the next one,
+ * up to DNSCACHE_FRESH_MS without asking, and an hour as the fallback when
+ * the router doesn't answer. A lookup under way meanwhile isn't kept. */
+void dnscache_flush(void);
+
 /* The resolver the prefetch uses (the player: libc's own, under the wrap) */
 void dnscache_use(dns_resolve_fn resolve, dns_free_fn real_free);
 

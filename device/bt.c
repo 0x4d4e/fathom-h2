@@ -63,6 +63,7 @@ static struct {
     int cmd;
     char cmd_addr[18];
     int want_vol;                 /* volume to set (-1: none) */
+    uint32_t vol_set_at;          /* when the player last set it (clock_ms32; the monitor's echoes wait) */
     /* what the UI sees */
     int on;
     char busy[32];
@@ -183,6 +184,34 @@ static void poll_pcm(void)
         }
         for (int i = 0; i < B.n_dev; i++) B.dev[i].connected = addr[0] && !strcmp(B.dev[i].addr, addr);
         changed_locked();
+    }
+    pthread_mutex_unlock(&B.mu);
+}
+
+/* A line from bluealsa-cli monitor. The link's volume changed (PropertyChanged PATH
+ * Volume 0xLLRR, left and right: mute bit, then 0-127): taken as it is, for the
+ * volume keys to step from. It was read once, when the link came: bluez-alsa's
+ * volume of its own (patch 0001) at first, the headphones' own when AVRCP came
+ * after, and the first key press jumped from one to the other (the overnight
+ * review of 2026-11-30). The player's own setting comes back too: for a second
+ * after it, ignored (the key presses ahead of it would be undone). Anything
+ * else is a reason to look at the link again. */
+static void monitor_line(const char *line)
+{
+    const char *v = strstr(line, " Volume 0x");
+    pthread_mutex_lock(&B.mu);
+    if (v && !strncmp(line, "PropertyChanged ", 16)) {
+        int vol = (int)(strtoul(v + 10, NULL, 16) >> 8) & 0x7f;
+        int ours = B.pcm[0] && strstr(line, B.pcm) != NULL;
+        if (ours && B.want_vol < 0 && clock_ms32() - B.vol_set_at > 1000 && vol != B.vol) {
+            B.vol = vol;
+            if (vol > B.max) B.vol = B.want_vol = B.max;   /* above the limit: down to it */
+            changed_locked();
+            pthread_cond_broadcast(&B.cv);
+        }
+    } else if (line[0]) {
+        B.pcm_dirty = 1;
+        pthread_cond_broadcast(&B.cv);
     }
     pthread_mutex_unlock(&B.mu);
 }
@@ -401,7 +430,7 @@ static void *monitor(void *arg)
         posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
         posix_spawn_file_actions_addclose(&fa, fd[0]);
         posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-        char *argv[] = {(char *)BT_CLI, (char *)"monitor", NULL};
+        char *argv[] = {(char *)BT_CLI, (char *)"monitor", (char *)"--properties=Volume", NULL};
         char *envp[] = {(char *)"LD_LIBRARY_PATH=" BT_LIBS, NULL};
         pid_t pid = 0;
         int r = posix_spawn(&pid, BT_CLI, &fa, NULL, argv, envp);
@@ -415,14 +444,19 @@ static void *monitor(void *arg)
         /* read(), not stdio: a FILE blocked in fgets() holds its lock, and the
          * C library's exit() takes every FILE's lock to flush it, so the
          * player would hang on its way out. Any output is a reason to look. */
-        char buf[256];
+        char buf[256], line[320];
+        size_t ln = 0;
         ssize_t n;
         while ((n = read(fd[0], buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR)) {
-            if (n <= 0) continue;
-            pthread_mutex_lock(&B.mu);
-            B.pcm_dirty = 1;
-            pthread_cond_broadcast(&B.cv);
-            pthread_mutex_unlock(&B.mu);
+            for (ssize_t i = 0; i < n; i++) {
+                if (buf[i] != '\n') {
+                    if (ln + 1 < sizeof line) line[ln++] = buf[i];
+                    continue;
+                }
+                line[ln] = '\0';
+                ln = 0;
+                monitor_line(line);
+            }
         }
         close(fd[0]);
         pthread_mutex_lock(&B.mu);
@@ -603,7 +637,16 @@ int bt_volume_step(int dir)
     v = v < 0 ? 0 : v > 127 ? 127 : v;
     B.vol = v;
     B.want_vol = v;
+    B.vol_set_at = clock_ms32();
     pthread_cond_broadcast(&B.cv);   /* (the worker and the monitor wait on it) */
+    pthread_mutex_unlock(&B.mu);
+    return v;
+}
+
+int bt_volume_now(void)
+{
+    pthread_mutex_lock(&B.mu);
+    int v = B.vol;
     pthread_mutex_unlock(&B.mu);
     return v;
 }
@@ -614,6 +657,7 @@ void bt_volume_limit(int max)
     B.max = max < 0 ? 0 : max > 127 ? 127 : max;
     if (B.vol > B.max) {
         B.vol = B.want_vol = B.max;
+        B.vol_set_at = clock_ms32();
         pthread_cond_broadcast(&B.cv);   /* (the worker and the monitor wait on it) */
     }
     pthread_mutex_unlock(&B.mu);

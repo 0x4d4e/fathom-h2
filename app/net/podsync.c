@@ -321,6 +321,7 @@ static int refresh_one(const char *url)
     pod_show_t s = was, parsed = s;
     int m = pod_parse_feed(buf, (size_t)n, &parsed, eps, POD_MAX_EPISODES);
     if (m < 0) { failed(was.title); goto out; }
+    pod_feed_reach(url, &parsed, eps, m);            /* (its cover and chapters: not a home network's host) */
     if (parsed.author[0]) snprintf(s.author, sizeof s.author, "%s", parsed.author);
     if (parsed.image[0]) snprintf(s.image, sizeof s.image, "%s", parsed.image);
     /* show.txt keeps the feed's own title (shows.txt the one it was added with) */

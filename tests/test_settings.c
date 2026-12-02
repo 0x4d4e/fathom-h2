@@ -234,16 +234,82 @@ static void test_read_error(void)
     CHECK(settings_save() == 0);
 }
 
+/* A file there but unreadable at the load (one read error, a moment without
+ * memory), readable later: a save reads it again and merges, the file's
+ * entries with this session's changes over them, instead of saving nothing
+ * for the whole session. Until then settings_unsaved() says so. (A folder
+ * stands in for the unreadable file, as above.) */
+static void test_read_later(void)
+{
+    char path[640];
+    snprintf(path, sizeof path, "%s.later", g_path);
+    CHECK(mkdir(path, 0755) == 0);
+    settings_load(path);
+    CHECK(settings_unsaved());
+    settings_set("display.dim", "30");
+    settings_set("ui.theme", "Mine");
+    CHECK(settings_save() == -1);                         /* (still unreadable: not saved over) */
+    CHECK(settings_unsaved());
+    CHECK(rmdir(path) == 0);
+    CHECK(t_write_text(path, "display.dim = 50\nwifi.on = 1\nbattery.used = 345\n") == 0);
+    CHECK(settings_save() == 0 && !settings_unsaved());
+    CHECK(settings_get_int("battery.used", -1) == 345);   /* (the file's, now known this session too) */
+    settings_load(path);
+    CHECK(settings_get_int("display.dim", -1) == 30 && !strcmp(settings_get("ui.theme", ""), "Mine"));
+    CHECK(settings_get_int("wifi.on", -1) == 1 && settings_get_int("battery.used", -1) == 345);
+    /* found readable without a save asked for (settings_unsaved looks again): saved as ever after */
+    unlink(path);
+    CHECK(mkdir(path, 0755) == 0);
+    settings_load(path);
+    CHECK(rmdir(path) == 0);
+    CHECK(t_write_text(path, "a.b = 1\n") == 0);
+    CHECK(!settings_unsaved() && settings_get_int("a.b", -1) == 1);
+    settings_set("c.d", "2");
+    CHECK(settings_save() == 0);
+    settings_load(path);
+    CHECK(settings_get_int("a.b", -1) == 1 && settings_get_int("c.d", -1) == 2);
+    unlink(path);
+    /* too big: never read again, never saved over */
+    FILE *f = fopen(path, "w");
+    if (!f) { t_fails++; return; }
+    for (int i = 0; i < 300 * 1024; i++) fputc('x', f);
+    fclose(f);
+    settings_load(path);
+    settings_set("a.b", "2");
+    CHECK(settings_unsaved() && settings_save() == -1);
+    unlink(path);
+    /* none at all (a first start): nothing unsaved */
+    settings_load(path);
+    CHECK(!settings_unsaved());
+}
+
+/* An EQ renamed: every output's choice of it follows, nothing else */
+static void test_replace(void)
+{
+    write_text("eq.headphones = My EQ\neq.bt.F4_33 = My EQ\neq.line_out = Bass\nui.theme = My EQ\n");
+    settings_load(g_path);
+    CHECK(settings_replace("eq.", "My EQ", "Warm") == 2);
+    CHECK(!strcmp(settings_get("eq.headphones", ""), "Warm") && !strcmp(settings_get("eq.bt.F4_33", ""), "Warm"));
+    CHECK(!strcmp(settings_get("eq.line_out", ""), "Bass") && !strcmp(settings_get("ui.theme", ""), "My EQ"));
+    CHECK(settings_replace("eq.", "Nothing", "x") == 0);
+    CHECK(settings_save() == 0);                    /* (changed: written) */
+    settings_load(g_path);
+    CHECK(!strcmp(settings_get("eq.bt.F4_33", ""), "Warm"));
+    unlink(g_path);
+}
+
 int main(void)
 {
     snprintf(g_path, sizeof g_path, "%s/fathom-settings-%d.ini", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
     test_many();
     test_long();
     test_rest();
+    test_replace();
     test_bom();
     test_huge();
     test_retry();
     test_read_error();
+    test_read_later();
     unlink(g_path);
     return t_result();
 }

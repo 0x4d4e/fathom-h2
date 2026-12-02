@@ -1,0 +1,46 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Dial's lists: six rows, an amber pill on the selected one, a lamp at the
+; left of the row that is playing and a faint line between rows.
+; A little room above the first row (top): right under the header's band its
+; text sat too close to the top.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[list]
+rows = 6
+gap = 3
+margin = 6
+top = 4
+font = 19
+value_font = 16
+color = text
+value_color = text_muted
+icon_color = text_muted
+mark_color = signal
+selected_color = select_fg
+
+[selection]
+style = pill
+bg = select_bg
+radius = 6
+
+[box line]
+x = 12
+bottom = 1
+w = 296
+h = 1
+bg = surface
+when = !selected
+
+[box lamp]
+x = 0
+y = 6
+w = 3
+h = 20
+bg = signal
+radius = 1
+when = current, !selected

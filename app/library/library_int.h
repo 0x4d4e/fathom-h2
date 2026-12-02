@@ -26,6 +26,7 @@ struct library {
     char fw_dev[64], fw_mount[256];   /* library_set_fast_walk(): the music folder's FAT partition */
     int art_fd[2];          /* the covers' store: large.pack, small.pack (-1: not open) */
     int art_legacy;         /* a cover file per album and size (before the store) may still be in art_dir */
+    int tiny_fd;            /* covers' previews, 6x6 (tiny.pack; -1: not open) */
     int quick;              /* the last scan's listing was the fast walk's */
     int scan_held;          /* files whose names the last scan held in memory (library_scan_held) */
     int plays_trimmed;      /* the play log's year-old entries removed since it was opened (library_played) */
@@ -37,6 +38,7 @@ struct library {
     int groups_how;         /* library_scan_groups() */
     char db_path[1024];     /* the database's file, as opened (library_played_later opens it again) */
     int plays_conn;         /* this connection is the plays' own (PW.conn) */
+    int reader;             /* a second connection, for reading on another thread (library_open_reader) */
 };
 
 /* user_version: what the database has been brought up to. 5: every column,
@@ -48,8 +50,20 @@ struct library {
  * none reads the whole tracks table: about 2 s for 50,000 songs on the H2.
  * 8: an artist's songs found from an index (the groups rebuilt only where
  * songs changed). 9: the search keys (name|artist|album, where it was all
- * their words in a row) and the index a search reads the songs' from. */
-#define LIB_SCHEMA_V 10
+ * their words in a row) and the index a search reads the songs' from. 10, 11, 12:
+ * see migrate() (12: songs of compilations split by artist read again). 13: favourite albums,
+ * artists and playlists (favs, in SCHEMA). 14: the paths songs had before a scan
+ * found them moved or renamed (moved, in SCHEMA: library_moves.c). */
+#define LIB_SCHEMA_V 14
+/* The log (WAL) cut back to 4 MB once it has been copied into the database:
+ * a big write (a first scan's indexes, a full regrouping, an upgrade) left it
+ * at its peak, tens of MB, on the card and in every connection's -shm index,
+ * for as long as the player ran. 4 MB is about where SQLite copies the log
+ * back by itself (1,000 pages of 4 KB), so the usual small writes never cut
+ * and grow the file again; only what a big write left over goes. Every
+ * connection's (the plays' own too): the one that starts the log over cuts it. */
+#define LIB_WAL_LIMIT_PRAGMA "PRAGMA journal_size_limit=4194304;"
+
 #define LIB_STR_(x) #x
 #define LIB_STR(x) LIB_STR_(x)
 
@@ -85,6 +99,15 @@ const char *list_sql(lib_view_t view, int64_t parent, int64_t *cut);   /* (a vie
 /* ---- library_pixels.c ---- */
 extern const art_limits_t ART_LIMITS;          /* what a cover is decoded within */
 int art_square(const unsigned char *img, int w, int h, int size, uint16_t *pixels);
+
+/* ---- library_moves.c ---- */
+/* Songs gone (gone[0..ngone)) matched one to one to songs added (ids >= new_from):
+ * how many, each pair (old id, new id) in *pairs (freed by the caller); 0, or -1
+ * (couldn't look: none) */
+int moves_find(sqlite3 *db, const int64_t *gone, int ngone, int64_t new_from, int64_t **pairs);
+/* Each new song of the pairs takes its old one's id and what it had; the old rows
+ * go. In the caller's batch, all or nothing: 0, or -1 (nothing carried over) */
+int moves_apply(sqlite3 *db, const int64_t *pairs, int n);
 
 /* ---- library_plays.c ---- */
 void plays_release(const library_t *lib);      /* (a library being closed: its plays are in first) */

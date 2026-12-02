@@ -165,10 +165,12 @@ int pack_fetch(const char *dir, const pack_info_t *p, pack_progress_fn progress,
     int err = PACK_OK;
     char url[900];
     url_of(p, url, sizeof url);
-    int64_t got = http_download_retry(url, zipp, on_download, &g, abort);
+    /* (its zip's size is the list's "about": twice it, and a megabyte, at most) */
+    int64_t got = http_download_retry_cap(url, zipp, (uint64_t)p->zip_size * 2 + (1 << 20), on_download, &g, abort);
     if (abort && *abort) err = PACK_ERR_CANCELLED;
     else if (got == HTTP_ERR_FULL) err = PACK_ERR_SPACE;
     else if (got == HTTP_ERR_WRITE) err = PACK_ERR_WRITE;
+    else if (got == HTTP_ERR_TOO_BIG) err = PACK_ERR_DAMAGED;
     else if (got == -1) err = PACK_ERR_NET;
     else if (got <= 0) err = PACK_ERR_DOWNLOAD;     /* (the server answered, and not with the file) */
     if (err) { leftovers(part, zipp); return err; }

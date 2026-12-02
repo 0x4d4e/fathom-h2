@@ -78,7 +78,7 @@ int  player_shuffle_these(player_t *p, const int64_t *ids, int n, int songs);
 
 void player_toggle_pause(player_t *p);
 void player_pause(player_t *p, int on);     /* on = 0 also starts a cued track */
-void player_next(player_t *p);
+int  player_next(player_t *p);              /* 0: the queue's end (nothing after it), nothing done */
 void player_prev(player_t *p);              /* >3 s in: restart; else previous */
 void player_seek_by(player_t *p, int delta_ms);
 void player_set_shuffle(player_t *p, int on);
@@ -98,6 +98,7 @@ int  player_stop_after(const player_t *p);
 #define PLAYER_SLEEP_END_ALBUM (-1)
 void player_set_sleep(player_t *p, int minutes);
 int  player_sleep_minutes(const player_t *p);   /* the setting, 0 = off */
+uint32_t player_sleep_left_ms(const player_t *p);   /* a timer's time left (0: off, or the end of the album) */
 
 /* Volume levelling: from the next track on (the one playing keeps its level). */
 void    player_set_levelling(player_t *p, levelling_t mode);
@@ -122,6 +123,19 @@ void player_set_warm_hook(void (*hook)(const char *file, long bytes));
 /* The queue, modes and position, kept across restarts. Restoring cues the
  * track paused at its position: Play continues from there. */
 int  player_save(player_t *p, const char *path);
+/* player_save, written by a writer on a thread of its own (every 10 s while playing:
+ * the card's write and sync not on the caller's thread). */
+int player_save_place(player_t *p, const char *path);
+/* What the writer was handed (player_save_place: the place, and a new queue up to
+ * 20,000 songs, on a thread of its own) on the card: waited for. player_save and
+ * player_free wait for it themselves. player_save_failed: a queue the writer couldn't
+ * write (the next save writes it again: save before the usual 10 s). */
+void player_save_flush(void);
+int player_save_failed(void);
+void player_test_writer_hold(int on);   /* tests: the writer waits before writing while on */
+/* A big Shuffle all's order still being made: waited for (player_save saves
+ * the queue of one meanwhile). Before the last save at a stop or restart. */
+void player_settle(player_t *p);
 int  player_restore(player_t *p, const char *path);
 
 /* Internet radio: play station i of `st` (a copy is kept). The queue is kept
@@ -179,6 +193,10 @@ void player_tick(player_t *p);
  * something: not playing or starting, no sleep timer, no stream to reconnect. */
 int player_idle(player_t *p);
 void player_now(player_t *p, player_now_t *now);
+/* The spectrum meter (audio/meter.h): on while a screen shows one; the bands
+ * of what is heard now (METER_BANDS of them, 0..255), 1, or 0: nothing to show. */
+void player_meter_on(player_t *p, int on);
+int player_meter(player_t *p, uint8_t *bands);
 uint32_t player_seq(const player_t *p);     /* changes when the track changes */
 
 #endif

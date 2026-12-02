@@ -49,8 +49,38 @@ static double through(const eq_profile_t *p, unsigned rate, double f, double amp
     return db;
 }
 
+/* Big boosts and cuts (eq_parse takes up to 30 dB) at every rate: the
+ * filters do what the curve says. A high shelf's coefficients pass 8 from
+ * about +15 dB, past what Q4.28 holds: saturated, a +16 dB shelf at 192 kHz
+ * gave +8.3 dB instead of +12.7 at 15 kHz. */
+static void big_gains(void)
+{
+    static const unsigned rates[] = {8000, 44100, 48000, 96000, 192000, 384000};
+    static const struct { eq_type_t type; double fc, q; } kinds[] = {
+        {EQ_HIGH_SHELF, 10000, 0.7071}, {EQ_HIGH_SHELF, 3000, 0.7071}, {EQ_LOW_SHELF, 100, 0.7071}, {EQ_PEAK, 1000, 0.3}};
+    static const double gains[] = {30, 20, 16, -30};
+    double worst = 0;
+    for (size_t r = 0; r < sizeof rates / sizeof rates[0]; r++)
+        for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+            for (size_t g = 0; g < sizeof gains / sizeof gains[0]; g++) {
+                eq_profile_t p = {.n = 1};
+                p.band[0] = (eq_band_t){kinds[k].type, kinds[k].fc, gains[g], kinds[k].q};
+                double fs[] = {kinds[k].fc * 1.5, kinds[k].fc / 2};
+                for (int i = 0; i < 2; i++) {
+                    double f = fs[i] < 0.4 * rates[r] ? fs[i] : 0.4 * rates[r];
+                    double want = eq_response_db(&p, rates[r], f), got = through(&p, rates[r], f, 0.01);
+                    if (fabs(got - want) > worst) worst = fabs(got - want);
+                    CHECKF(fabs(got - want) < 0.05, "%s %.0f Hz %+.0f dB at %u Hz: %.0f Hz %+.2f dB, designed %+.2f",
+                           kinds[k].type == EQ_PEAK ? "PK" : kinds[k].type == EQ_LOW_SHELF ? "LSC" : "HSC", kinds[k].fc,
+                           gains[g], rates[r], f, got, want);
+                }
+            }
+    printf("big gains: worst %.3f dB from the design\n", worst);
+}
+
 int main(void)
 {
+    big_gains();
     eq_profile_t p;
     char err[128];
     CHECKF(eq_parse(AUTOEQ, &p, err, sizeof err) == 0, "parse: %s", err);

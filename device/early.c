@@ -62,8 +62,7 @@ static void early_power_off(lv_obj_t *label)
         lv_label_set_text(label, tr(g_early_empty ? "Battery empty" : "Powering off"));
         lv_refr_now(NULL);
     }
-    clock_save();
-    settings_save();
+    save_state(1);
     mark_clean_stop();                 /* (as at the end of main: the library was closed before coming here, or never opened) */
     sync();
     if (system("/sbin/poweroff") != 0) fprintf(stderr, "poweroff failed\n");
@@ -85,8 +84,7 @@ static void early_stop(void)
 {
     fprintf(stderr, "fathom-player: asked to stop before the player was up: exiting\n");
     DISP(show_last_frame)();
-    clock_save();
-    settings_save();
+    save_state(0);
     mark_clean_stop();
     exit(0);
 }
@@ -316,7 +314,14 @@ void upgrade_screen_close(upgrade_ui_t *u, library_t *lib, int64_t songs)
 }
 
 /* The library can be neither opened nor made anew: the card is the trouble.
- * Said, and Power turns the H2 off; this doesn't return. */
+ * Said, and Power turns the H2 off; this doesn't return. On a computer, Play
+ * lends it as a USB drive (the player's exit for it), to be looked at there;
+ * the card is mounted again afterwards and the player started as ever. It
+ * waits in poll() on the keys (it looked 10 times a second, for good), and
+ * the screen goes dark after a minute without a key, as fathom-cardout's
+ * does: a key lights it, a short press of Power switches it. */
+#define UNUSABLE_LIT_MS 60000
+
 void card_unusable_screen(const theme_t *t, const ui_fonts_t *f)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
@@ -330,10 +335,57 @@ void card_unusable_screen(const theme_t *t, const ui_fonts_t *f)
     lv_label_set_text(note, tr("Hold <Power> to turn off"));
     lv_screen_load(scr);
     lv_refr_now(NULL);
+    int usb = -1, lit = 1;
+    uint32_t lit_from = clock_ms32();
+    struct pollfd pfd[INPUT_MAX_POLL + 1];
     for (;;) {
-        early_keys();
-        if (g_early_off) early_power_off(why);
+        uint32_t now = clock_ms32();
+        input_event_t ev;
+        int key = 0, play = 0, power = 0;
+        while (input_next(&ev, now)) {
+            if (ev.kind == IN_POWER_OFF) g_early_off = 1;
+            else if (ev.kind == IN_POWER) power = 1;
+            else if (ev.kind == IN_UI) key = 1, play |= ev.ui_key == UI_KEY_OK || ev.ui_key == UI_KEY_PLAY;
+        }
+        early_battery();
+        if (g_early_off) {
+            if (!lit) screen_backlight(1);
+            early_power_off(why);
+        }
         if (g_quit) early_stop();
-        usleep(100000);
+        int on = usb_on_computer();
+        if (on != usb) {                  /* (plugged in or out: said, on a lit screen) */
+            usb = on;
+            lv_label_set_text(note, tr(on ? "<Play> USB drive mode    Hold <Power> to turn off" : "Hold <Power> to turn off"));
+            lv_refr_now(NULL);
+            key = 1;
+        }
+        if (play && usb && lit) {
+            fprintf(stderr, "fathom-player: the card can't be used: USB drive mode\n");
+            lv_label_set_text(why, tr("Eject the player on your computer, or unplug the cable, to go back."));
+            lv_label_set_text(note, "");
+            lv_refr_now(NULL);
+            save_state(0);
+            mark_clean_stop();
+            exit(USB_DRIVE_EXIT);
+        }
+        if (power || (key && !lit)) {     /* (a key that lights the screen does nothing else) */
+            lit = power ? !lit : 1;
+            screen_backlight(lit);
+            input_set_screen(lit);
+        }
+        if (key || power) lit_from = now;
+        if (lit && now - lit_from >= UNUSABLE_LIT_MS) {
+            lit = 0;
+            screen_backlight(0);
+            input_set_screen(0);
+        }
+        /* asleep until a key, the end of a long press, the battery's or the
+         * cable's next look (a second), or a stop */
+        int timeout = 1000, lp = input_timeout(clock_ms32());
+        if (lp >= 0 && lp < timeout) timeout = lp;
+        int n = input_pollfds(pfd, INPUT_MAX_POLL);
+        if (g_quit_pipe[0] >= 0) pfd[n++] = (struct pollfd){.fd = g_quit_pipe[0], .events = POLLIN};
+        poll(pfd, (nfds_t)n, timeout);
     }
 }

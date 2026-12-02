@@ -13,6 +13,15 @@
  *
  * Started and stopped by fathom-bt, with the card's libdbus.
  *
+ * It also asks headphones that speak Apple's accessory protocol (AirPods,
+ * Beats) which buds are in an ear and how charged they are: when the player
+ * names the headphones it plays to ("headphones ADDR" in /tmp/fathom-now), a
+ * link to them (L2CAP, PSM 0x1001), the protocol's handshake, then what they
+ * send, decoded by core/pods.c and written to /tmp/fathom-pods for the player.
+ * Other headphones refuse the link at once and aren't asked again. Bose
+ * headphones (by their maker's number in BlueZ's Modalias) are asked for
+ * their battery instead, over their app's channel (BMAP, RFCOMM), now and then.
+ *
  * `fathom-avrcp pcm-open PCM` is a second, one-shot job for the player (out_bt.c),
  * which has no D-Bus of its own: it opens a bluez-alsa PCM (org.bluealsa.PCM1.Open)
  * and passes its two descriptors, the audio FIFO and the control socket (Pause,
@@ -30,10 +39,12 @@
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "core/clock.h"
+#include "core/pods.h"
 
 #define NOW_FILE "/tmp/fathom-now"
 #define OBJ      "/org/fathom/player"
@@ -337,6 +348,266 @@ static void changed(DBusConnection *c, int which)
     dbus_message_unref(s);
 }
 
+/* ---- Headphones' own channels: AirPods' ears and battery (Apple's accessory
+ * link), Bose's battery (their app's channel, BMAP) ---- */
+
+#define AF_BT 31                                 /* (AF_BLUETOOTH: no BlueZ headers needed for this) */
+#define BTPROTO_L2CAP 0
+#define BTPROTO_RFCOMM 3
+struct l2addr {
+    sa_family_t family;
+    unsigned short psm;
+    uint8_t bdaddr[6];
+    unsigned short cid;
+    uint8_t type;
+};
+struct rcaddr {
+    sa_family_t family;
+    uint8_t bdaddr[6];
+    uint8_t channel;
+};
+#define RFCOMM_KO "/mnt/sd/fathom/wifi/modules/rfcomm.ko"
+#define BOSE_EVERY_MS 300000u                    /* the battery asked again, every 5 minutes */
+
+enum { KIND_NONE, KIND_APPLE, KIND_BOSE };
+static const uint8_t BOSE_CHANNELS[] = {2, 8, 9};   /* (where bosectl found BMAP: 2 on the newer models) */
+
+static DBusConnection *bus;
+static struct {
+    int fd;                      /* the link, or -1 */
+    int kind;                    /* KIND_*: by the headphones' maker */
+    int connected, hello;        /* connect() done; the link answered (the handshake, or Bose's first reply) */
+    char addr[18];               /* the headphones it's for ("" none) */
+    char refused[18];            /* headphones that don't speak it: not asked again */
+    int tries;                   /* links lost or not made for these headphones (3: given up) */
+    int chan;                    /* Bose: the channel tried (BOSE_CHANNELS' index) */
+    uint32_t retry_at, asked_at, ask_at;
+    uint8_t buf[512];            /* Bose: what came in, not yet a whole frame */
+    size_t have;
+    pods_t p;
+} P = {.fd = -1};
+
+/* The headphones the player plays to, from its /tmp/fathom-now: "" none. */
+static void read_headphones(char *out, size_t cap)
+{
+    out[0] = '\0';
+    FILE *f = fopen(NOW_FILE, "re");
+    if (!f) return;
+    char line[600];
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, "headphones ", 11)) {
+            line[strcspn(line, "\n")] = '\0';
+            snprintf(out, cap, "%.17s", line + 11);
+        }
+    fclose(f);
+}
+
+/* Their maker, from BlueZ's Modalias ("bluetooth:v004Cp...": Apple 004C,
+ * Bose 009E): KIND_APPLE also when it isn't known (asking costs a refusal). */
+static int headphones_kind(const char *addr)
+{
+    char path[64];
+    snprintf(path, sizeof path, "/org/bluez/hci0/dev_%s", addr);
+    for (char *c = path; *c; c++) if (*c == ':') *c = '_';
+    DBusMessage *m = dbus_message_new_method_call("org.bluez", path, PROPS, "Get");
+    const char *iface = "org.bluez.Device1", *prop = "Modalias";
+    dbus_message_append_args(m, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *r = dbus_connection_send_with_reply_and_block(bus, m, 2000, &err);
+    dbus_message_unref(m);
+    if (!r) { dbus_error_free(&err); return KIND_APPLE; }
+    int kind = KIND_APPLE;
+    DBusMessageIter it, v;
+    const char *ma = NULL;
+    if (dbus_message_iter_init(r, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+        dbus_message_iter_recurse(&it, &v);
+        if (dbus_message_iter_get_arg_type(&v) == DBUS_TYPE_STRING) dbus_message_iter_get_basic(&v, &ma);
+    }
+    if (ma && !strncmp(ma, "bluetooth:v", 11)) {
+        unsigned vendor = (unsigned)strtoul(ma + 11, NULL, 16);
+        kind = vendor == 0x004c ? KIND_APPLE : vendor == 0x009e ? KIND_BOSE : KIND_NONE;
+    }
+    dbus_message_unref(r);
+    return kind;
+}
+
+static void pods_publish(void)
+{
+    char buf[160];
+    pods_format(&P.p, buf, sizeof buf);
+    FILE *f = fopen(PODS_FILE ".new", "we");
+    if (!f) return;
+    fputs(buf, f);
+    if (fclose(f) == 0) rename(PODS_FILE ".new", PODS_FILE);
+}
+
+static void pods_close(void)
+{
+    if (P.fd >= 0) close(P.fd);
+    P.fd = -1;
+    P.connected = P.hello = 0;
+    P.have = 0;
+    unlink(PODS_FILE);
+}
+
+static void pods_failed(uint32_t t)
+{
+    pods_close();
+    P.tries++;
+    P.retry_at = t + 5000;
+}
+
+/* Not spoken (or not on any of Bose's channels): these headphones aren't asked again. */
+static void pods_refused(void)
+{
+    pods_close();
+    snprintf(P.refused, sizeof P.refused, "%s", P.addr);
+    fprintf(stderr, "fathom-avrcp: these headphones don't report their %s\n", P.kind == KIND_BOSE ? "battery" : "ears or battery");
+}
+
+static void pods_open(uint32_t t)
+{
+    unsigned a[6];
+    if (sscanf(P.addr, "%x:%x:%x:%x:%x:%x", &a[0], &a[1], &a[2], &a[3], &a[4], &a[5]) != 6) { P.tries = 3; return; }
+    int fd, r;
+    if (P.kind == KIND_BOSE) {
+        fd = socket(AF_BT, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, BTPROTO_RFCOMM);
+        if (fd < 0) {                            /* RFCOMM is a module of its own, loaded for this */
+            int ko = open(RFCOMM_KO, O_RDONLY | O_CLOEXEC);
+            if (ko >= 0) {
+                if (syscall(SYS_finit_module, ko, "", 0) < 0 && errno != EEXIST)
+                    fprintf(stderr, "fathom-avrcp: can't load rfcomm: %s\n", strerror(errno));
+                close(ko);
+            }
+            fd = socket(AF_BT, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, BTPROTO_RFCOMM);
+        }
+        if (fd < 0) { P.tries = 3; return; }
+        struct rcaddr sa;
+        memset(&sa, 0, sizeof sa);
+        sa.family = AF_BT;
+        sa.channel = BOSE_CHANNELS[P.chan];
+        for (int i = 0; i < 6; i++) sa.bdaddr[i] = (uint8_t)a[5 - i];
+        r = connect(fd, (struct sockaddr *)&sa, sizeof sa);
+    } else {
+        fd = socket(AF_BT, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, BTPROTO_L2CAP);
+        if (fd < 0) { P.tries = 3; return; }
+        struct l2addr sa;
+        memset(&sa, 0, sizeof sa);
+        sa.family = AF_BT;
+        sa.psm = 0x1001;                         /* (little-endian, as the H2 is) */
+        for (int i = 0; i < 6; i++) sa.bdaddr[i] = (uint8_t)a[5 - i];
+        r = connect(fd, (struct sockaddr *)&sa, sizeof sa);
+    }
+    if (r < 0 && errno != EINPROGRESS) {
+        close(fd);
+        P.tries++;
+        P.retry_at = t + 5000;
+        return;
+    }
+    P.fd = fd;
+    P.connected = P.hello = 0;
+    P.have = 0;
+    pods_init(&P.p);
+}
+
+/* The headphones played to now (hp) and the time: the link opened, closed or
+ * tried again (every 5 s, three times) as they come and go. */
+static void pods_follow(const char *hp, uint32_t t)
+{
+    if (strcmp(hp, P.addr)) {
+        pods_close();
+        snprintf(P.addr, sizeof P.addr, "%s", hp);
+        P.tries = P.chan = 0;
+        P.retry_at = t;
+        P.kind = hp[0] && strcmp(hp, P.refused) ? headphones_kind(hp) : KIND_NONE;
+    }
+    if (P.addr[0] && P.kind != KIND_NONE && P.fd < 0 && strcmp(P.addr, P.refused) && P.tries < 3 &&
+        (int32_t)(t - P.retry_at) >= 0)
+        pods_open(t);
+    if (P.kind == KIND_BOSE && P.connected) {
+        if (!P.hello && t - P.asked_at > 5000) {  /* the channel took the link, but says nothing: the next */
+            pods_close();
+            if (++P.chan >= (int)sizeof BOSE_CHANNELS) pods_refused();
+            P.retry_at = t;
+        } else if (P.hello && (int32_t)(t - P.ask_at) >= 0) {
+            if (write(P.fd, PODS_BMAP_BATTERY, sizeof PODS_BMAP_BATTERY) < 0) pods_failed(t);
+            P.ask_at = t + BOSE_EVERY_MS;
+        }
+    }
+}
+
+/* How long poll may wait for the next thing to do: -1 nothing due. */
+static int pods_wait(uint32_t t)
+{
+    int32_t left = -1;
+    if (P.addr[0] && P.kind != KIND_NONE && P.fd < 0 && strcmp(P.addr, P.refused) && P.tries < 3)
+        left = (int32_t)(P.retry_at - t);
+    else if (P.kind == KIND_BOSE && P.connected)
+        left = !P.hello ? (int32_t)(P.asked_at + 5001 - t) : (int32_t)(P.ask_at - t);
+    else return -1;
+    return left < 0 ? 0 : left;
+}
+
+static void pods_event(short revents, uint32_t t)
+{
+    if (!P.connected) {
+        int err = 0;
+        socklen_t len = sizeof err;
+        if (getsockopt(P.fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0) err = errno;
+        if (!err && !(revents & (POLLERR | POLLHUP))) {
+            P.connected = 1;
+            P.asked_at = t;
+            if (P.kind == KIND_BOSE) { if (write(P.fd, PODS_BMAP_BATTERY, sizeof PODS_BMAP_BATTERY) < 0) err = errno; }
+            else if (write(P.fd, PODS_HELLO, sizeof PODS_HELLO) < 0) err = errno;
+        }
+        if (!err && P.connected) return;
+        if (P.kind == KIND_BOSE && (err == ECONNREFUSED || err == EBUSY || err == EHOSTUNREACH)) {   /* the next channel */
+            pods_close();
+            if (++P.chan >= (int)sizeof BOSE_CHANNELS) pods_refused();
+            P.retry_at = t;
+            return;
+        }
+        if (err == ECONNREFUSED || err == EPROTONOSUPPORT || err == EOPNOTSUPP) { pods_refused(); return; }
+        pods_failed(t);
+        return;
+    }
+    if (P.kind == KIND_BOSE) {                   /* a stream: whole frames out of it */
+        ssize_t n = read(P.fd, P.buf + P.have, sizeof P.buf - P.have);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+        if (n <= 0) { pods_failed(t); return; }
+        P.have += (size_t)n;
+        int got = 0;
+        size_t f;
+        while ((f = pods_bmap_frame(P.buf, P.have)) > 0) {
+            got |= pods_bmap_packet(&P.p, P.buf, f);
+            memmove(P.buf, P.buf + f, P.have - f);
+            P.have -= f;
+        }
+        if (P.have == sizeof P.buf) P.have = 0;  /* (not frames: dropped) */
+        if (got && !P.hello) {
+            P.hello = 1;
+            P.tries = 0;
+            P.ask_at = t + BOSE_EVERY_MS;
+            fprintf(stderr, "fathom-avrcp: the headphones report their battery (channel %d)\n", BOSE_CHANNELS[P.chan]);
+        }
+        if (got) pods_publish();
+        return;
+    }
+    uint8_t b[1024];
+    ssize_t n = read(P.fd, b, sizeof b);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (n <= 0) { pods_failed(t); return; }   /* gone (the headphones off, or out of range) */
+    int got = pods_packet(&P.p, b, (size_t)n);
+    if ((got & PODS_GOT_HELLO) && !P.hello) {
+        P.hello = 1;
+        P.tries = 0;
+        if (write(P.fd, PODS_NOTIFY, sizeof PODS_NOTIFY) < 0) { pods_close(); return; }
+        fprintf(stderr, "fathom-avrcp: the headphones report their ears and battery\n");
+    }
+    if (got & (PODS_GOT_EAR | PODS_GOT_BATTERY)) pods_publish();
+}
+
 /* pcm-open: the PCM's FIFO and control socket to descriptor 3 (SCM_RIGHTS). */
 static int pcm_open(const char *path)
 {
@@ -377,6 +648,7 @@ int main(int argc, char **argv)
     dbus_error_init(&err);
     DBusConnection *c = dbus_bus_get(DBUS_BUS_SYSTEM, &err);
     if (!c) { fprintf(stderr, "fathom-avrcp: %s\n", err.message); return 1; }
+    bus = c;
     static const DBusObjectPathVTable vt = {.message_function = on_message};
     dbus_connection_register_object_path(c, OBJ, &vt, NULL);
 
@@ -390,16 +662,25 @@ int main(int argc, char **argv)
 
     read_now(&cur);
     cur_at = clock_ms32();
+    unlink(PODS_FILE);                           /* (an earlier run's) */
+    char hp[18];
+    read_headphones(hp, sizeof hp);
     int registered = 0;
     uint32_t tried = 0;
     for (;;) {
         while (dbus_connection_dispatch(c) == DBUS_DISPATCH_DATA_REMAINS) {}
         dbus_connection_flush(c);
         if (!dbus_connection_get_is_connected(c)) break;
-        struct pollfd p[2] = {{.fd = dfd, .events = POLLIN}, {.fd = in, .events = POLLIN}};
-        int r = poll(p, in >= 0 ? 2 : 1, !registered ? (tried ? 2000 : 0) : in < 0 ? 500 : -1);
+        pods_follow(hp, clock_ms32());
+        struct pollfd p[3] = {{.fd = dfd, .events = POLLIN}, {.fd = in, .events = POLLIN},
+                              {.fd = P.fd, .events = P.connected ? POLLIN : POLLOUT}};
+        int wait = !registered ? (tried ? 2000 : 0) : in < 0 ? 500 : -1;
+        int pw = pods_wait(clock_ms32());
+        if (pw >= 0 && (wait < 0 || pw < wait)) wait = pw;
+        int r = poll(p, 3, wait);                /* (a descriptor of -1 is left out by poll) */
         if (r < 0 && errno != EINTR) break;
         if (r > 0 && p[0].revents && !dbus_connection_read_write(c, 0)) break;
+        if (r > 0 && P.fd >= 0 && p[2].fd == P.fd && p[2].revents) pods_event(p[2].revents, clock_ms32());
         int look = in < 0;
         if (r > 0 && in >= 0 && p[1].revents) {
             char ev[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
@@ -410,6 +691,7 @@ int main(int argc, char **argv)
                     if (ie->len && !strcmp(ie->name, NOW_FILE + 5)) look = 1;   /* (past "/tmp/") */
                 }
         }
+        if (look) read_headphones(hp, sizeof hp);
         uint32_t t = clock_ms32();
         if (!registered) {
             if (t - tried >= 2000 || !tried) { tried = t; registered = register_player(c); }

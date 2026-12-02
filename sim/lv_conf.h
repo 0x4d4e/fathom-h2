@@ -30,6 +30,12 @@
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
 #define LV_LOG_PRINTF 1
+/* A failed LVGL assert (a NULL object, a failed allocation): logged above
+ * (LVGL flushes its log line), then abort(), not LVGL's default while(1), which
+ * hung the UI thread for good. On the H2 the SIGABRT handler (device/main.c)
+ * leaves the boot logo and S90fathom starts the player again. */
+#define LV_ASSERT_HANDLER_INCLUDE <stdlib.h>
+#define LV_ASSERT_HANDLER abort();
 
 /* Only what Fathom draws: objects, labels, images and bars (flex layout), into
  * RGB565 from A8 (glyphs, icons), RGB565 and ARGB8888 (layers, images), and
@@ -37,7 +43,9 @@
  * default theme pulled in most widgets). The rest was 245 KB of code the player
  * carried on the card for nothing. Same in sim/lv_conf.h and device/lv_conf.h,
  * so the simulator shows what the H2 can draw. */
-#define LV_DRAW_SW_SUPPORT_RGB565A8 0
+/* RGB565A8: LVGL turns an RGB565 picture (with or without its alpha plane) only
+ * with it: a theme's spinning cover ([cover] spin) */
+#define LV_DRAW_SW_SUPPORT_RGB565A8 1
 #define LV_DRAW_SW_SUPPORT_XRGB8888 0
 #define LV_DRAW_SW_SUPPORT_L8       0
 #define LV_DRAW_SW_SUPPORT_AL88     0

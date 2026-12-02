@@ -39,8 +39,10 @@ void clock_save(void) { settings_set_int("clock.last", (int)time(NULL)); }
  * certificate is newer than that is refused until NTP answers. Until the
  * network has given the time once since the player started
  * (netclock_confirmed), a connection that couldn't be opened asks for it here
- * as well (netclock_net_failed), set or not. The answer only ever moves the
- * clock forward (netclock_take), as before. */
+ * as well (netclock_net_failed), set or not. The answer moves the clock
+ * forward, or back when the clock is a day or more ahead of it (a far-future
+ * time NTP once gave, kept for this start), never before the day this player
+ * was built (netclock_take; netclock.c says why). */
 #define CLOCK_HOST "api.github.com"          /* (UPDATE_API's) */
 #define NTP_FAILS "/var/run/fathom-ntp-fails"
 static volatile int g_https_clock_busy;     /* a worker is asking */
@@ -48,7 +50,7 @@ static volatile int g_https_clock_set;      /* it set the clock: for net_poll to
 static volatile int g_https_clock_done;     /* it had an answer: not asked again */
 static volatile int g_clock_by_hand;        /* set in Settings since (it may be a little ahead) */
 
-/* The time from one HTTPS answer of CLOCK_HOST, set if later (netclock_take):
+/* The time from one HTTPS answer of CLOCK_HOST, set if netclock_take says so:
  * the player's netclock fetcher, so one at a time (netclock_fetch, _ensure).
  * Blocking, seconds: worker threads only. 0 if the clock is set after it. */
 int clock_from_https(void)
@@ -63,11 +65,12 @@ int clock_from_https(void)
     if (netclock_take(t, now, g_clock_by_hand ? NETCLOCK_HAND_BACK : 0)) {
         struct timeval tv = {(time_t)t, 0};
         if (settimeofday(&tv, NULL)) { perror("settimeofday"); return -1; }
-        fprintf(stderr, "clock: %lld s behind %s's time\n", (long long)(t - now), CLOCK_HOST);
+        if (t >= now) fprintf(stderr, "clock: %lld s behind %s's time\n", (long long)(t - now), CLOCK_HOST);
+        else fprintf(stderr, "clock: %lld s ahead of %s's time: put back\n", (long long)(now - t), CLOCK_HOST);
         g_https_clock_set = g_https_clock_done = 1;
         g_clock_by_hand = 0;
     } else {
-        fprintf(stderr, "clock: %s's time (%lld) isn't later: kept\n", CLOCK_HOST, (long long)t);
+        fprintf(stderr, "clock: %s's time (%lld) isn't taken: kept\n", CLOCK_HOST, (long long)t);
         g_https_clock_done = 1;              /* (the clock is fine as it is) */
     }
     netclock_set_confirmed(1);               /* (the network's time, taken or agreed with) */
@@ -146,17 +149,35 @@ int clock_set_by_hand(int64_t t)
 /* Twice a second (net_poll): the clock was set from the network, by NTP
  * (fathom-ntp leaves /var/run/fathom-clock) or by the HTTPS answer above:
  * kept for the next start, and the battery's history told; then whether to
- * ask by HTTPS. */
+ * ask by HTTPS.
+ *
+ * NTP is unauthenticated (anyone on an open network can answer it), and
+ * busybox ntpd sets whatever it's told. A time before the day this player was
+ * built can't be right (netclock_floor): it's undone, the clock put back
+ * where it was (the clock less the monotonic one, as last seen here, half a
+ * second before), and neither kept nor taken as the network's word. An HTTPS
+ * answer sets it when a connection fails for want of it, as before. */
+static int64_t g_wall_less_mono;
+static int g_wall_seen;
+
 void clock_poll(void)
 {
     int by_https = g_https_clock_set;
     g_https_clock_set = 0;
     if (!access("/var/run/fathom-clock", F_OK) || by_https) {
         unlink("/var/run/fathom-clock");
-        fprintf(stderr, "clock: set by %s\n", by_https ? CLOCK_HOST "'s answer" : "NTP");
-        netclock_set_confirmed(1);
-        clock_save();
-        if (g_batlog_on) batlog_clock_set(&g_batlog, time(NULL), clock_s());   /* (how long it was off, known now) */
+        if (!by_https && netclock_unset() && g_wall_seen) {
+            struct timeval tv = {(time_t)(clock_s() + g_wall_less_mono), 0};
+            if (settimeofday(&tv, NULL)) perror("settimeofday");
+            fprintf(stderr, "clock: NTP's time is before this player was built: not taken\n");
+        } else {
+            fprintf(stderr, "clock: set by %s\n", by_https ? CLOCK_HOST "'s answer" : "NTP");
+            netclock_set_confirmed(1);
+            clock_save();
+            if (g_batlog_on) batlog_clock_set(&g_batlog, time(NULL), clock_s());   /* (how long it was off, known now) */
+        }
     }
+    g_wall_less_mono = (int64_t)time(NULL) - clock_s();
+    g_wall_seen = 1;
     https_clock_poll();
 }

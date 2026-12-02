@@ -87,7 +87,7 @@ static void show_named(const char *what)
         int b = 0;
         for (int i = 0; i < S.eqe.n; i++)
             if (S.eqe.band[i].fc > 8000 && S.eqe.band[i].fc < 9000) b = i;
-        e->sel = b + 1;
+        e->sel = b + 2;                               /* (after the name's row and the preamp's) */
         if (!strcmp(what, "eqband")) {
             S.eqe.band[b].gain_db = 8;
             push(L_EQ_BAND, "Peak 8.9 kHz", b);
@@ -392,11 +392,11 @@ static void show_named(const char *what)
         S.stack[S.depth - 1].sel = SET_SOUND;
         push_ui(L_SOUND, "Sound", 0);
         {   /* on EQ, wherever it is among the rows there are */
-            setting_t r[sizeof SOUND_ROWS / sizeof SOUND_ROWS[0]];
-            int n = sound_rows(r), at = 0;
+            level_t *l = &S.stack[S.depth - 1];
+            int n = setting_rows(L_SOUND), at = 0;
             for (int i = 0; i < n; i++)
-                if (r[i] == ST_EQ) at = i;
-            S.stack[S.depth - 1].sel = at;
+                if (setting_at(l, i) == ST_EQ) at = i;
+            l->sel = at;
         }
     } else if (!strcmp(what, "signal")) {
         S.stack[0].sel = home_index(H_SETTINGS);
@@ -415,6 +415,34 @@ static void show_named(const char *what)
     } else if (!strcmp(what, "songs")) {
         S.stack[0].sel = home_index(H_SONGS);
         push_ui(L_SONGS, "Songs", 0);
+    } else if (!strcmp(what, "favourites") || !strcmp(what, "favalbums") || !strcmp(what, "favartists") ||
+               !strcmp(what, "favplaylists") || !strcmp(what, "favempty")) {
+        /* Favourites ("favourites") with one of each kind marked (the first album, artist and
+         * playlist of yours, the last album's first song: none another picture's menu or Now
+         * Playing shows), and each kind's own list; "favempty": none at all, its words */
+        lib_list_t a = {0}, r = {0}, p = {0}, t = {0};
+        int empty = !strcmp(what, "favempty");
+        if (S.lib && library_list(S.lib, LIB_ALBUMS, 0, &a) > 0) {
+            library_set_fav(S.lib, LIB_FAV_ALBUM, a.ids[0], !empty);
+            if (library_list(S.lib, LIB_ALBUM_TRACKS, a.ids[a.n - 1], &t) > 0) library_set_favourite(S.lib, t.ids[0], !empty);
+        }
+        if (S.lib && library_list(S.lib, LIB_ARTISTS, 0, &r) > 0) library_set_fav(S.lib, LIB_FAV_ARTIST, r.ids[0], !empty);
+        if (S.lib && library_list(S.lib, LIB_PLAYLISTS, 0, &p) > 0) library_set_fav(S.lib, LIB_FAV_PLAYLIST, p.ids[0], !empty);
+        library_list_free(&a);
+        library_list_free(&r);
+        library_list_free(&p);
+        library_list_free(&t);
+        S.stack[0].sel = home_index(H_FAVOURITES);
+        push_ui(L_FAV_MENU, "Favourites", 0);
+        int want = !strcmp(what, "favalbums") ? FAVM_ALBUMS : !strcmp(what, "favartists") ? FAVM_ARTISTS
+                 : !strcmp(what, "favplaylists") ? FAVM_PLAYLISTS : -1;
+        for (int i = 0; want >= 0 && i < S.favm_rows; i++)
+            if (S.favm_row[i] == want) { S.stack[S.depth - 1].sel = i; open_selected(); break; }
+    } else if (!strcmp(what, "npfavs")) {
+        /* Now Playing > Menu > Favourites: the song cued, its album, its artist */
+        if (S.player) player_now(S.player, &S.now);   /* (just cued: not drawn yet) */
+        S.now_playing_view = 1;
+        if (open_context() == 0) run_context(CTX_FAVS);
     } else if (!strcmp(what, "quick")) {
         open_quick();
     } else if (!strcmp(what, "queue")) {

@@ -144,6 +144,85 @@ static void test_power(void)
     CHECK(sw == 0 && off == 0);
 }
 
+/* The keys and switches the device says are down now (EVIOCGKEY, EVIOCGSW):
+ * what the test sets in fake_keys and fake_hp. */
+static int fake_keys[4], fake_nkeys, fake_hp;
+
+static int fake_ioctl(int fd, unsigned long req, void *arg)
+{
+    (void)fd;
+    unsigned long len = (req >> 16) & 0x3fff, *bits = arg;
+    const int bpl = 8 * sizeof(long);
+    memset(arg, 0, len);
+    if ((req & 0xffff) == (EVIOCGKEY(0) & 0xffff)) {
+        for (int i = 0; i < fake_nkeys; i++) bits[fake_keys[i] / bpl] |= 1ul << (fake_keys[i] % bpl);
+        return 0;
+    }
+    if ((req & 0xffff) == (EVIOCGSW(0) & 0xffff)) {
+        if (fake_hp) bits[SW_HEADPHONE_INSERT / bpl] |= 1ul << (SW_HEADPHONE_INSERT % bpl);
+        return 0;
+    }
+    return -1;
+}
+
+/* How many volume steps input_next gives at `now` */
+static int volume_at(uint32_t now)
+{
+    input_event_t ev;
+    int n = 0;
+    while (input_next(&ev, now))
+        if (ev.kind == IN_VOLUME) n++;
+    return n;
+}
+
+/* The kernel dropped events (SYN_DROPPED: the device's buffer overflowed while
+ * the player was busy), the release of a held volume key among them: the
+ * state is read again, and the volume stops stepping. What came after the
+ * drop up to the next report is passed over; a jack change lost with them is
+ * told. A held key whose release never comes stops repeating after 20 s. */
+static void test_dropped(void)
+{
+    int hp[8], wheel;
+    ev_ioctl = fake_ioctl;
+    fake_hp = 1;
+    jack_hp = 1;
+    send_ev(EV_KEY, KEY_VOLUMEUP, 1);
+    CHECK(volume_at(100000) == 1);
+    CHECK(volume_at(100000 + REPEAT_DELAY_MS) == 1);   /* (repeating) */
+    send_ev(EV_SYN, SYN_DROPPED, 0);
+    send_ev(EV_REL, 0, 3);                              /* (half a report: passed over) */
+    send_ev(EV_SYN, SYN_REPORT, 0);
+    fake_nkeys = 0;                                     /* nothing down now; the headphones out */
+    fake_hp = 0;
+    input_event_t ev;
+    int vol = 0, ui = 0, jacks = 0, out = 0;
+    while (input_next(&ev, 100000 + REPEAT_DELAY_MS + REPEAT_MS)) {
+        vol += ev.kind == IN_VOLUME;
+        ui += ev.kind == IN_UI;
+        if (ev.kind == IN_JACKS) { jacks++; out = !ev.hp; }
+    }
+    CHECK(vol == 0 && ui == 0 && jacks == 1 && out);
+    CHECK(volume_at(105000) == 0);
+    /* a key still down after a drop keeps its state: held, it repeats */
+    send_ev(EV_KEY, KEY_VOLUMEDOWN, 1);
+    CHECK(volume_at(110000) == 1);
+    send_ev(EV_SYN, SYN_DROPPED, 0);
+    send_ev(EV_SYN, SYN_REPORT, 0);
+    fake_keys[0] = KEY_VOLUMEDOWN;
+    fake_nkeys = 1;
+    CHECK(volume_at(110000 + REPEAT_DELAY_MS) == 1);
+    /* ...for 20 s at most, its release never seen */
+    CHECK(volume_at(110000 + 19900) == 1);
+    CHECK(volume_at(110000 + 20100) == 0 && volume_at(112000 + 30000) == 0);
+    send_ev(EV_KEY, KEY_VOLUMEDOWN, 0);
+    fake_nkeys = 0;
+    /* events after the report are taken as ever */
+    send_ev(EV_SW, SW_HEADPHONE_INSERT, 1);
+    send_ev(EV_SYN, SYN_REPORT, 0);
+    CHECK(drain(hp, 8, &wheel) == 1 && hp[0] == 1);
+    ev_ioctl = ev_ioctl_sys;
+}
+
 int main(void)
 {
     int p[2];
@@ -178,6 +257,7 @@ int main(void)
     CHECK(n == 2 && hp[0] == 0 && hp[1] == 1);
 
     test_power();
+    test_dropped();
 
     return t_result();
 }

@@ -18,6 +18,15 @@ BLUEZ_ALSA_CONF_OPTS += --enable-aptx --disable-aptx-hd --with-libfreeaptx
 $(BLUEZ_ALSA_TARGET_CONFIGURE): | libfreeaptx
 endif
 
+# bluealsa as the H2 uses it, an A2DP source sending SBC or aptX: without the
+# MP3 and Opus codecs (MPEG is decoded only for a sink; few headphones offer
+# Opus, and those fall back to aptX or SBC), bluealsa-aplay and a2dpconf, and
+# linked only to the libraries it calls (it names libasound and calls nothing
+# in it). mpg123 and Opus are then the player's alone, built static below.
+# (Changing this needs bluez-alsa-dirclean.)
+BLUEZ_ALSA_CONF_OPTS += --disable-mpg123 --disable-opus --disable-aplay --disable-a2dpconf
+BLUEZ_ALSA_CONF_ENV += LDFLAGS="$(TARGET_LDFLAGS) -Wl,--as-needed"
+
 # musl's libc.so is in the initramfs (RAM for good): built for size. (With no
 # -O flag musl would pick its own default, -O2 with -O3 for malloc and the
 # string functions: 47 KB more. On MIPS memcpy, memset and the rest are C,
@@ -40,6 +49,20 @@ MUSL_EXTRA_CFLAGS += -Os
 SQLITE_CFLAGS += -Os
 MBEDTLS_CONF_OPTS += -DCMAKE_BUILD_TYPE=MinSizeRel
 
+# mbedTLS without what nothing on the H2 uses: its debug messages (neither the
+# player nor lighttpd sets a debug callback: ~55 KB of the player's code, and a
+# call per TLS record), DTLS, renegotiation, saving a connection's state, the
+# self-tests and the feature list. lighttpd's mod_mbedtls checks each of these
+# with #if. (Changing this needs mbedtls-dirclean.)
+FATHOM_MBEDTLS_OFF = DEBUG_C SSL_PROTO_DTLS SSL_DTLS_CONNECTION_ID SSL_DTLS_ANTI_REPLAY \
+	SSL_DTLS_HELLO_VERIFY SSL_DTLS_CLIENT_PORT_REUSE SSL_RENEGOTIATION \
+	SSL_CONTEXT_SERIALIZATION SELF_TEST VERSION_FEATURES
+define FATHOM_MBEDTLS_TRIM
+	$(foreach o,$(FATHOM_MBEDTLS_OFF),\
+		$(SED) 's:^#define MBEDTLS_$(o)\b:// &:' $(@D)/include/mbedtls/mbedtls_config.h$(sep))
+endef
+MBEDTLS_PRE_CONFIGURE_HOOKS += FATHOM_MBEDTLS_TRIM
+
 # The player's libraries, built as code for its static binary: where only the
 # player links them (post-build.sh deletes their shared copies), they're built
 # static only, as
@@ -52,10 +75,9 @@ MBEDTLS_CONF_OPTS += -DCMAKE_BUILD_TYPE=MinSizeRel
 # Code like this can't go into a shared library or a position-independent
 # program (the toolchain's default), hence static only and -no-pie for the
 # programs these packages build (configure's link tests, tools that aren't
-# installed). SQLite (lighttpd's WebDAV), mpg123 and Opus (bluealsa) have
-# shared users on the card: they keep their shared libraries and get only the
-# sections, except that SQLite's static library is compiled again for the
-# player (below). mbedTLS: a package patch does the same for its static
+# installed). SQLite (lighttpd's WebDAV) has shared users on the card: it
+# keeps its shared library and gets only the sections, and its static library
+# is compiled again for the player (below). mbedTLS: a package patch does the same for its static
 # libraries.
 # (Changing these needs <package>-dirclean.)
 FATHOM_LIB_CFLAGS = -mno-shared -mplt -ffunction-sections -fdata-sections
@@ -72,9 +94,10 @@ LIBOGG_CONF_OPTS += --disable-shared
 LIBOGG_CONF_ENV += $(FATHOM_LIB_ENV)
 TREMOR_CONF_OPTS += --disable-shared
 TREMOR_CONF_ENV += $(FATHOM_LIB_ENV)
-OPUS_CONF_OPTS += --disable-extra-programs
-OPUS_CFLAGS += -ffunction-sections -fdata-sections
-MPG123_CONF_ENV += CFLAGS="$(TARGET_CFLAGS) -ffunction-sections -fdata-sections"
+OPUS_CONF_OPTS += --disable-extra-programs --disable-shared
+OPUS_CONF_ENV += $(FATHOM_LIB_ENV)
+MPG123_CONF_OPTS += --disable-shared
+MPG123_CONF_ENV += $(FATHOM_LIB_ENV)
 JPEG_TURBO_CONF_OPTS += -DENABLE_SHARED=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
 	-DCMAKE_C_FLAGS="$(TARGET_CFLAGS) $(FATHOM_LIB_CFLAGS)" \
 	-DCMAKE_EXE_LINKER_FLAGS="$(TARGET_LDFLAGS) -no-pie"
@@ -93,6 +116,12 @@ FFMPEG_CFLAGS += $(FATHOM_LIB_CFLAGS)
 # HLS's AES-128 run over a radio stream's few KB/s, and the decoders check
 # CRCs only on headers (MP3's when present, FLAC's).
 FFMPEG_CONF_OPTS += --enable-small --optflags=-Os
+# Its tables computed at build time rather than on the first MP3 stream or AAC
+# file (the MP3 dequantisation tables, cbrt, AAC's parametric stereo: ~250 KB):
+# constant data in the file, read from the card only where touched and dropped
+# under memory pressure, instead of heap that stays. Coming after Buildroot's
+# --disable-hardcoded-tables, this one wins. (Needs ffmpeg-dirclean.)
+FFMPEG_CONF_OPTS += --enable-hardcoded-tables
 FATHOM_FFMPEG_HOT = \
 	libavcodec/aacdec_fixed.o libavcodec/aacsbr_fixed.o libavcodec/aacps_fixed.o \
 	libavcodec/aacpsdsp_fixed.o libavcodec/sbrdsp_fixed.o libavcodec/aacps_common.o \
@@ -117,17 +146,20 @@ FFMPEG_POST_CONFIGURE_HOOKS += FATHOM_FFMPEG_HOT_O3
 # artists" step says it is at work through one (library.c, grp_busy). No memory statistics either: nothing reads them, and they
 # cost a lock around every allocation. It replaces the staged libsqlite3.a,
 # which only the player and its tools link; lighttpd's shared library is
-# SQLite as built by the package. 250 KB of the player's code less.
+# SQLite as built by the package. 250 KB of the player's code less. No stack
+# protector in it (the review's decision 7: it parses only our own database).
+# PCACHE_INITSZ=0: no 20-page bulk allocated up front by each connection at its
+# first read (up to ~86 KB each); pages are allocated as the cache grows.
 FATHOM_SQLITE_PLAYER_OPTS = -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_JSON \
 	-DSQLITE_OMIT_LOAD_EXTENSION=1 -DSQLITE_OMIT_DATETIME_FUNCS -DSQLITE_OMIT_UTF16 \
 	-DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_TRACE \
 	-DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_DECLTYPE \
 	-DSQLITE_OMIT_GET_TABLE -DSQLITE_OMIT_DESERIALIZE \
 	-DSQLITE_OMIT_COMPILEOPTION_DIAGS -DSQLITE_OMIT_INTROSPECTION_PRAGMAS \
-	-DSQLITE_DEFAULT_MEMSTATUS=0
+	-DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DEFAULT_PCACHE_INITSZ=0
 define FATHOM_SQLITE_PLAYER_LIB
 	$(TARGET_CC) -c $(@D)/sqlite3.c -o $(@D)/sqlite3-player.o \
-		$(TARGET_CFLAGS) -Os $(FATHOM_LIB_CFLAGS) $(FATHOM_SQLITE_PLAYER_OPTS)
+		$(TARGET_CFLAGS) -Os $(FATHOM_LIB_CFLAGS) $(FATHOM_SQLITE_PLAYER_OPTS) -fno-stack-protector
 	rm -f $(STAGING_DIR)/usr/lib/libsqlite3.a
 	$(TARGET_AR) rcs $(STAGING_DIR)/usr/lib/libsqlite3.a $(@D)/sqlite3-player.o
 endef
@@ -151,3 +183,28 @@ MPG123_CONF_OPTS += --disable-components --enable-libmpg123 \
 # itself -Oz, after Buildroot's -O2.) (Changing this needs busybox-dirclean.)
 BUSYBOX_CFLAGS += -mno-shared -mplt
 BUSYBOX_LDFLAGS += -no-pie
+
+# wpa_supplicant and wpa_cli with only what the H2 uses. Its output goes to
+# /dev/null (fathom-wifi), so its debug messages and their strings go
+# (NO_STDOUT_DEBUG; control-interface events still come through wpa_msg). The
+# Wi-Fi chip is FullMAC and joins by itself, so fast roaming (802.11r) and
+# TDLS never run; 802.11ac/ax matter only for an access point; MATCH_IFACE,
+# PKCS#12 (EAP-TLS) and the D-Bus introspection (no D-Bus interface) have no
+# use. wpa_cli without line editing no longer maps readline and ncurses (718
+# KB) at every fathom-wifi call. Built for size (-Os after Buildroot's -O2).
+# (Changing this needs wpa_supplicant-dirclean.)
+FATHOM_WPA_OFF = READLINE TDLS IEEE80211R IEEE80211AC IEEE80211AX MATCH_IFACE PKCS12 \
+	CTRL_IFACE_DBUS_INTRO DEBUG_FILE
+define FATHOM_WPA_TRIM
+	$(foreach o,$(FATHOM_WPA_OFF),\
+		$(SED) 's/^CONFIG_$(o)=/#&/' $(WPA_SUPPLICANT_CONFIG)$(sep))
+	echo CONFIG_NO_STDOUT_DEBUG=y >> $(WPA_SUPPLICANT_CONFIG)
+endef
+WPA_SUPPLICANT_POST_CONFIGURE_HOOKS += FATHOM_WPA_TRIM
+WPA_SUPPLICANT_CFLAGS += -Os
+
+# dropbear (the SSH server, a copy in RAM while SSH is on): code for an
+# executable, like busybox (busybox lost 15 % that way). Its options:
+# board/h2/dropbear-localoptions.h. (Changing this needs dropbear-dirclean.)
+DROPBEAR_CONF_ENV += CFLAGS="$(TARGET_CFLAGS) -mno-shared -mplt" \
+	LDFLAGS="$(TARGET_LDFLAGS) -no-pie"

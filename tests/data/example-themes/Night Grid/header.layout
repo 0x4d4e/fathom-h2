@@ -1,0 +1,59 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Night Grid's header: the screen's name, the time, the icons and the battery
+; over a thin lit line.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[text title]
+x = 10
+y = 0
+h = 26
+valign = middle
+text = {screen}
+font = head
+color = signal
+overflow = scroll
+ends_before = time
+
+[text time]
+x = 150
+y = 0
+w = 50
+h = 26
+valign = middle
+align = center
+text = {clock}
+font = meta
+color = artist
+
+[icons status]
+y = 3
+left_of = battery
+
+[text battery]
+right = 10
+y = 0
+h = 26
+valign = middle
+text = {battery}
+font = meta
+color = battery
+
+[box line]
+x = 0
+y = 26
+w = 320
+h = 1
+bg = artist
+
+[box glow]
+x = 0
+y = 27
+w = 320
+h = 1
+bg = artist
+opacity = 35

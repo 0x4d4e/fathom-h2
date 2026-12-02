@@ -253,14 +253,12 @@ country() {
 }
 nvram() {
     [ -f $NV ] || return 0
-    country
+    country                                          # (cc: always one, DE when no zone says)
     own=; grep -q '^btc_mode=' $NV && own=1          # (its own coexistence: as it is)
-    [ -n "$own" ] && [ -z "$cc" ] && { rm -f "$NVB"; return 0; }
-    mark="# country: ${cc:-as in the stock file}"   # (no quote mark inside: sh reads it as one)
+    mark="# country: $cc"
     [ -f "$NVB" ] && [ ! $NV -nt "$NVB" ] && grep -qxF "$mark" "$NVB" && return 0
     {
-        if [ -z "$cc" ]; then cat $NV
-        elif grep -q '^ccode=' $NV; then sed -e "s/^ccode=.*/ccode=$cc/" -e '/^regrev=/d' $NV
+        if grep -q '^ccode=' $NV; then sed -e "s/^ccode=.*/ccode=$cc/" -e '/^regrev=/d' $NV
         else cat $NV; printf '\nccode=%s\n' "$cc"; fi
         [ -z "$own" ] && printf '\n# Bluetooth coexistence (Cypress; fathom-wifi adds it)\nbtc_mode=1\nbtc_params8=0x4e20\nbtc_params1=0x7530\n'
         printf '%s\n' "$mark"
@@ -563,11 +561,17 @@ status)
     esac
     printf '%s|%s|%s|%s\n' "$s" "$ssid" "$ip" "$sig"
     ;;
-scan)
+scan|results)
+    # results: what wpa_supplicant has heard already (its own scans, as it looks for a
+    # saved network after starting), no new scan and no wait: Settings > Wi-Fi's list
+    # while a join is under way, when a scan of ours would get in its way (the player
+    # scans when the join is over)
     running || exit 1
-    cli scan > /dev/null                               # (busy with its own scan: its results do)
-    sleep ${2:-3}
-    [ "$(cli scan_results | wc -l)" -gt 1 ] || sleep 2
+    if [ "$1" = scan ]; then
+        cli scan > /dev/null                           # (busy with its own scan: its results do)
+        sleep ${2:-3}
+        [ "$(cli scan_results | wc -l)" -gt 1 ] || sleep 2
+    fi
     saved=$(cli list_networks | tail -n +2 | cut -f2)
     # bssid freq signal flags ssid -> the best of each SSID, strongest first
     # (compared as wpa_cli writes them; shown by their real names). WPA3 only

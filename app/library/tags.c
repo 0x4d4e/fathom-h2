@@ -4,7 +4,6 @@
 #include "tags.h"
 #include "core/bytes.h"
 #include "core/path.h"
-#include "core/utf8.h"
 
 #include <ctype.h>
 #include <fcntl.h>
@@ -22,6 +21,7 @@
 #include "audio/ff_util.h"
 #endif
 #include "library/cue.h"
+#include "library/text.h"
 #include "audio/vorbis.h"
 
 /* ---------- helpers ---------- */
@@ -198,6 +198,57 @@ static int flac_block(FILE *f, int *last, int *type, uint32_t *len)
     return 0;
 }
 
+/* A VORBIS_COMMENT block's comments, f at the block's first byte (len its
+ * length), walked in the file a comment at a time: each comment's length is
+ * checked against what is left of the block, so a length from a damaged file
+ * (near 4 GB: on the H2 a 32-bit long, the seek past it went back a few
+ * bytes, onto the same comment, again and again) ends the walk. Each comment
+ * is offered by its first bytes (head: up to 16 of them, and its whole
+ * length el): want() says 1 to have it whole (got() is then given it,
+ * NUL-ended, in a buffer reused for the next), 0 to pass over it, -1 to stop.
+ * f is left anywhere in the block. (read_flac_cue's and flac_lyrics' walks
+ * were two copies of this; the lyrics' lacked the check.) */
+typedef struct {
+    int (*want)(void *ctx, const unsigned char *head, uint32_t hn, uint32_t el);
+    void (*got)(void *ctx, char *text, uint32_t el);
+    void *ctx;
+} flac_comments_t;
+
+static void flac_comments(FILE *f, uint32_t len, const flac_comments_t *w)
+{
+    unsigned char q[4], head[16], *b = NULL;
+    size_t bcap = 0;
+    if (len < 8 || fread(q, 1, 4, f) != 4 || le32(q) > len - 8) return;
+    uint32_t left = len - 8 - le32(q);                 /* (after the vendor's text, and the two lengths) */
+    if (fseek(f, (long)le32(q), SEEK_CUR) || fread(q, 1, 4, f) != 4) return;
+    for (uint32_t i = 0, n = le32(q); i < n && left >= 4; i++) {
+        if (fread(q, 1, 4, f) != 4) break;
+        uint32_t el = le32(q);
+        left -= 4;
+        if (el > left) break;
+        left -= el;
+        uint32_t hn = el < sizeof head ? el : (uint32_t)sizeof head;
+        if (fread(head, 1, hn, f) != hn) break;
+        int want = w->want(w->ctx, head, hn, el);
+        if (want < 0) break;
+        if (!want) {
+            if (fseek(f, (long)(el - hn), SEEK_CUR)) break;
+            continue;
+        }
+        if ((size_t)el + 1 > bcap) {
+            unsigned char *nb = realloc(b, (size_t)el + 1);
+            if (!nb) break;
+            b = nb;
+            bcap = (size_t)el + 1;
+        }
+        memcpy(b, head, hn);
+        if (fread(b + hn, 1, el - hn, f) != el - hn) break;
+        b[el] = '\0';
+        w->got(w->ctx, (char *)b, el);
+    }
+    free(b);
+}
+
 /* A FLAC's tags in one pass over its metadata blocks: STREAMINFO, the first
  * VORBIS_COMMENT, and of each PICTURE only its type (whether there's a front
  * cover), skipping the picture itself: covers of a few hundred KB each are
@@ -205,6 +256,33 @@ static int flac_block(FILE *f, int *last, int *type, uint32_t *len)
  * passes in all) just to say it's there. Same results (tools/tags-compare). */
 static int read_flac_cue(const char *path, tags_t *t, char **cue, size_t *cue_len);
 static int read_flac(const char *path, tags_t *t) { return read_flac_cue(path, t, NULL, NULL); }
+
+/* read_flac_cue's comments: every one a tag may be, and the CUE sheet */
+typedef struct {
+    tags_t *t;
+    char **cue;
+    size_t *cue_len;
+    int sheet;                                         /* (the one offered is the sheet) */
+} flac_tag_walk_t;
+
+static int flac_tag_want(void *ctx, const unsigned char *head, uint32_t hn, uint32_t el)
+{
+    flac_tag_walk_t *w = ctx;
+    (void)hn;
+    w->sheet = w->cue && !*w->cue && el > 9 && el - 9 < CUE_MAX_BYTES && !strncasecmp((const char *)head, "CUESHEET=", 9);
+    return el <= FLAC_COMMENT_MAX || w->sheet;
+}
+
+static void flac_tag_got(void *ctx, char *text, uint32_t el)
+{
+    flac_tag_walk_t *w = ctx;
+    flac_comment(w->t, text, el);
+    if (w->sheet && (*w->cue = malloc(el - 9 + 1))) {
+        memcpy(*w->cue, text + 9, el - 9);
+        (*w->cue)[el - 9] = '\0';
+        *w->cue_len = el - 9;
+    }
+}
 
 /* The same, and with `cue` the CUESHEET comment's text (malloc'd) */
 static int read_flac_cue(const char *path, tags_t *t, char **cue, size_t *cue_len)
@@ -236,45 +314,9 @@ static int read_flac_cue(const char *path, tags_t *t, char **cue, size_t *cue_le
              * text), on an H2 with 10 MB to spare. A comment over
              * FLAC_COMMENT_MAX is passed over, but for a CUE sheet. */
             long end = ftell(f) + (long)len;
-            uint32_t left = len;
-            unsigned char q[4], *b = NULL;
-            size_t bcap = 0;
+            flac_tag_walk_t tw = {.t = t, .cue = cue, .cue_len = cue_len};
             vc_done = 1;
-            if (left >= 8 && fread(q, 1, 4, f) == 4 && le32(q) <= left - 8 && fseek(f, (long)le32(q), SEEK_CUR) == 0 &&
-                fread(q, 1, 4, f) == 4) {
-                left -= (uint32_t)(ftell(f) - (end - (long)len));   /* (the vendor's text, and the two lengths) */
-                uint32_t n = le32(q);
-                for (uint32_t i = 0; i < n && left >= 4; i++) {
-                    if (fread(q, 1, 4, f) != 4) break;
-                    uint32_t el = le32(q);
-                    left -= 4;
-                    if (el > left) break;
-                    left -= el;
-                    unsigned char head[9];
-                    uint32_t hn = el < sizeof head ? el : (uint32_t)sizeof head;
-                    if (fread(head, 1, hn, f) != hn) break;
-                    int sheet = cue && !*cue && el > 9 && el - 9 < CUE_MAX_BYTES && !strncasecmp((const char *)head, "CUESHEET=", 9);
-                    if (el > FLAC_COMMENT_MAX && !sheet) {
-                        if (fseek(f, (long)(el - hn), SEEK_CUR)) break;
-                        continue;
-                    }
-                    if (el > bcap) {
-                        unsigned char *nb = realloc(b, el);
-                        if (!nb) break;
-                        b = nb;
-                        bcap = el;
-                    }
-                    memcpy(b, head, hn);
-                    if (fread(b + hn, 1, el - hn, f) != el - hn) break;
-                    flac_comment(t, (const char *)b, el);
-                    if (sheet && (*cue = malloc(el - 9 + 1))) {
-                        memcpy(*cue, b + 9, el - 9);
-                        (*cue)[el - 9] = '\0';
-                        *cue_len = el - 9;
-                    }
-                }
-            }
-            free(b);
+            flac_comments(f, len, &(flac_comments_t){flac_tag_want, flac_tag_got, &tw});
             if (fseek(f, end, SEEK_SET)) break;
         } else if (type == 6 && len >= 4) {           /* PICTURE: its type only */
             unsigned char pt[4];
@@ -382,6 +424,49 @@ static int id3_load_big(FILE *f, id3_t *id, int ext)
     return 0;
 }
 
+/* A v2.4 tag's frames made plain, in place: unsynchronisation (FF 00 for FF)
+ * is undone frame by frame, in a frame whose flag says so or in all of them
+ * when the tag's header does (`all`), and a frame's group byte and data
+ * length are taken out of its body; each frame's size is then its plain
+ * body's. In v2.4 a frame's size counts its unsynchronised bytes: undone
+ * over the whole tag at once, as v2.3's is, the first frame with an FF 00
+ * (every JPEG cover has some) came out shorter than its size, the frames
+ * after it were read from the wrong places, and the tag gave nothing at
+ * all: no title, no artist, no cover. */
+static void id3_v24_frames(id3_t *id, int all)
+{
+    unsigned char *b = id->buf;
+    size_t r = 0, w = 0;
+    while (r + 10 <= id->len && b[r]) {
+        uint32_t sz = syncsafe(b + r + 4);
+        if (sz > id->len - r - 10) break;
+        unsigned fl = b[r + 9];
+        size_t skip = ((fl & 0x40) ? 1 : 0) + ((fl & 0x01) ? 4 : 0);   /* a group byte, a data length */
+        if (skip > sz) skip = sz;
+        const unsigned char *src = b + r + 10 + skip;
+        size_t n = sz - skip, out = w + 10;
+        memmove(b + w, b + r, 10);              /* (w <= r: what's written never passes what's read) */
+        if (all || (fl & 0x02)) {
+            for (size_t i = 0; i < n; i++) {
+                b[out++] = src[i];
+                if (src[i] == 0xFF && i + 1 < n && src[i + 1] == 0x00) i++;
+            }
+        } else {
+            memmove(b + out, src, n);
+            out += n;
+        }
+        size_t plain = out - w - 10;
+        b[w + 4] = (unsigned char)((plain >> 21) & 0x7f);
+        b[w + 5] = (unsigned char)((plain >> 14) & 0x7f);
+        b[w + 6] = (unsigned char)((plain >> 7) & 0x7f);
+        b[w + 7] = (unsigned char)(plain & 0x7f);
+        b[w + 9] = (unsigned char)(fl & ~0x43u);
+        r += 10 + sz;
+        w = out;
+    }
+    id->len = w;                                 /* (the padding after the frames left out) */
+}
+
 static int id3_load(FILE *f, id3_t *id)
 {
     unsigned char h[10];
@@ -390,11 +475,15 @@ static int id3_load(FILE *f, id3_t *id)
     if (h[3] == 2 && (h[5] & 0x40)) return -1;   /* v2.2 compressed: no scheme was ever defined */
     id->version = h[3];
     id->len = syncsafe(h + 6);
-    if (id->len > ID3_WHOLE_MAX && !(h[5] & 0x80)) return id3_load_big(f, id, h[5] & 0x40);
+    if (id->len > ID3_WHOLE_MAX && !(h[5] & 0x80)) {
+        int r = id3_load_big(f, id, h[5] & 0x40);
+        if (r == 0 && id->version == 4) id3_v24_frames(id, 0);
+        return r;
+    }
     if (id->len > ID3_UNSYNC_MAX) return -1;
     id->buf = malloc(id->len ? id->len : 1);
     if (!id->buf || fread(id->buf, 1, id->len, f) != id->len) { free(id->buf); id->buf = NULL; return -1; }
-    if (h[5] & 0x80) {  /* whole-tag unsynchronisation (v2.2, v2.3): undo FF 00 -> FF */
+    if ((h[5] & 0x80) && id->version < 4) {  /* whole-tag unsynchronisation (v2.2, v2.3): undo FF 00 -> FF */
         size_t w = 0;
         for (size_t r = 0; r < id->len; r++) {
             id->buf[w++] = id->buf[r];
@@ -412,6 +501,7 @@ static int id3_load(FILE *f, id3_t *id)
         memmove(id->buf, id->buf + skip, id->len - skip);
         id->len -= skip;
     }
+    if (id->version == 4) id3_v24_frames(id, h[5] & 0x80);
     return 0;
 }
 
@@ -482,16 +572,7 @@ static void id3_text_enc(int enc, const unsigned char *b, size_t n, char *out, s
             if (b[0] == 0xFF && b[1] == 0xFE) { le = 1; i = 2; }
             else if (b[0] == 0xFE && b[1] == 0xFF) { i = 2; }
         }
-        for (; i + 1 < n && w + 4 < cap; i += 2) {
-            uint32_t u = le ? (uint32_t)(b[i] | b[i + 1] << 8) : (uint32_t)(b[i] << 8 | b[i + 1]);
-            if (u == 0) break;
-            if (u >= 0xD800 && u < 0xDC00 && i + 3 < n) {
-                uint32_t lo = le ? (uint32_t)(b[i + 2] | b[i + 3] << 8) : (uint32_t)(b[i + 2] << 8 | b[i + 3]);
-                u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
-                i += 2;
-            }
-            w += utf8_encode(u, out + w);
-        }
+        w = text_utf16(b + i, n - i, le, 1, out, cap);
     }
     out[w] = '\0';
     while (w > 0 && out[w - 1] == ' ') out[--w] = '\0';
@@ -1145,8 +1226,27 @@ int tags_read(const char *path, tags_t *t)
     return tags_finish(path, t, r);
 }
 
+/* Control characters (line breaks, tabs: some taggers and CD databases leave
+ * them in titles) as one space a run, none at the ends. A line break in a
+ * title split its line in your playlist's file, and what came after it read
+ * back as a song not in the library, one more at each edit. */
+static void text_clean(char *s)
+{
+    size_t w = 0;
+    int gap = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7F) { gap = 1; continue; }
+        if (gap && w) s[w++] = ' ';
+        gap = 0;
+        s[w++] = (char)*p;
+    }
+    s[w] = '\0';
+}
+
 static int tags_finish(const char *path, tags_t *t, int r)
 {
+    char *texts[] = {t->title, t->artist, t->album_artist, t->album, t->genre, t->composer};
+    for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++) text_clean(texts[i]);
     /* A compilation's song: one album for all its artists, as Swinsian and
      * iTunes show it (their files are often kept in a folder per artist, and
      * tagged with the flag rather than an album artist) */
@@ -1220,6 +1320,31 @@ static int lyrics_key(const char *k, size_t n)
            (n == 12 && !strncasecmp(k, "SYNCEDLYRICS", 12)) || (n > 7 && !strncasecmp(k, "LYRICS-", 7));
 }
 
+/* flac_lyrics' comments: those a lyrics' name is the key of */
+typedef struct {
+    char **text;
+    size_t *len;
+    size_t kl;                                         /* (the key's length, of the one offered) */
+} flac_lyrics_walk_t;
+
+static int flac_lyrics_want(void *ctx, const unsigned char *head, uint32_t hn, uint32_t el)
+{
+    flac_lyrics_walk_t *w = ctx;
+    const unsigned char *eq = memchr(head, '=', hn);
+    w->kl = eq ? (size_t)(eq - head) : 0;
+    return eq && lyrics_key((const char *)head, w->kl) && el - w->kl - 1 <= TAG_LYRICS_MAX;
+}
+
+static void flac_lyrics_got(void *ctx, char *text, uint32_t el)
+{
+    flac_lyrics_walk_t *w = ctx;
+    size_t vl = el - w->kl - 1;
+    char *v = malloc(vl + 1);
+    if (!v) return;
+    memcpy(v, text + w->kl + 1, vl);
+    lyrics_offer(w->text, w->len, v, vl);
+}
+
 static void flac_lyrics(const char *path, char **text, size_t *len)
 {
     FILE *f = fopen(path, "rbe");
@@ -1234,29 +1359,8 @@ static void flac_lyrics(const char *path, char **text, size_t *len)
             if (fseek(f, (long)blen, SEEK_CUR)) break;
             continue;
         }
-        /* the comments, one at a time, as read_flac_cue walks them */
-        unsigned char q[4];
-        if (blen < 8 || fread(q, 1, 4, f) != 4 || le32(q) > blen - 8 || fseek(f, (long)le32(q), SEEK_CUR) || fread(q, 1, 4, f) != 4) break;
-        uint32_t n = le32(q);                      /* (a count or a length that isn't so: the reads below end at the file's end) */
-        for (uint32_t i = 0; i < n; i++) {
-            if (fread(q, 1, 4, f) != 4) break;
-            uint32_t el = le32(q);
-            unsigned char head[16];
-            uint32_t hn = el < sizeof head ? el : (uint32_t)sizeof head;
-            if (fread(head, 1, hn, f) != hn) break;
-            const unsigned char *eq = memchr(head, '=', hn);
-            size_t kl = eq ? (size_t)(eq - head) : 0;
-            if (!eq || !lyrics_key((const char *)head, kl) || el - kl - 1 > TAG_LYRICS_MAX) {
-                if (fseek(f, (long)(el - hn), SEEK_CUR)) break;
-                continue;
-            }
-            size_t vl = el - kl - 1, got = hn - kl - 1;
-            char *v = malloc(vl + 1);
-            if (!v) break;
-            memcpy(v, eq + 1, got);
-            if (fread(v + got, 1, vl - got, f) != vl - got) { free(v); break; }
-            lyrics_offer(text, len, v, vl);
-        }
+        flac_lyrics_walk_t lw = {text, len, 0};
+        flac_comments(f, blen, &(flac_comments_t){flac_lyrics_want, flac_lyrics_got, &lw});   /* (as the tags' walk) */
         break;                                     /* (one block of comments) */
     }
 out:
@@ -1360,7 +1464,9 @@ int tags_picture_at(const char *path, long *off, long *len)
                 if (dl < blen && !fseek(f, (long)dl + 16, SEEK_CUR) && fread(d, 1, 4, f) == 4) {
                     uint32_t n = be32(d);
                     long at = ftell(f);
-                    if (n && at + (long)n <= next) { best = rank; *off = at; *len = (long)n; }
+                    /* (n compared unsigned: a size of 2^31 or more, cast to the H2's
+                     * 32-bit long, was negative, and passed as a picture to the file's end) */
+                    if (n && at >= 0 && at <= next && n <= (uint32_t)(next - at)) { best = rank; *off = at; *len = (long)n; }
                 }
             }
         } else if (type == 127) {

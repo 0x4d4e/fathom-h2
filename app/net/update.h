@@ -14,7 +14,10 @@
  *     old file's directory entry in place, so the name is never missing),
  *     the kernel last, with the old one kept as uImage.prev. A marker makes
  *     an install cut short (power lost) finish at the next start, so the
- *     kernel and its Wi-Fi modules never stay from different releases.
+ *     kernel and its Wi-Fi modules never stay from different releases. The
+ *     player replaced is kept as fathom/bin/fathom-player.prev, and the new
+ *     one marked (fathom/player-new) until it reaches its main loop: S90fathom
+ *     puts the old one back if the new one can't start.
  *
  * Only the release's own files are written: settings, the library, playlists,
  * keys, Wi-Fi networks, EQs and themes on the card are never in a release.
@@ -57,6 +60,13 @@ typedef struct {
     char sha256[65];        /* GitHub's digest of it, "" if it didn't give one */
 } update_release_t;
 
+/* GitHub's answer for the latest release is read whole, up to this. 0.7.0's
+ * was 8 KB, most of it the notes; long notes (escaped in JSON, about 1.5 KB an
+ * asset beside them) can pass 64 KB, which was the cap: the check then failed
+ * as "Couldn't reach GitHub" on every H2 until the notes were shortened. The
+ * buffer is the check's only, for under a second. */
+#define UPDATE_ANSWER_MAX (256 << 10)
+
 /* GitHub's /releases/latest answer: 0, or -1 (no tag, a draft or pre-release,
  * or no release zip: an asset fathom-h2-VERSION.zip, else any fathom-h2-*.zip). */
 int update_parse_release(const char *json, size_t len, update_release_t *r);
@@ -65,8 +75,16 @@ int update_parse_release(const char *json, size_t len, update_release_t *r);
 enum {
     UPDATE_OK, UPDATE_ERR_NET, UPDATE_ERR_ANSWER, UPDATE_ERR_SPACE, UPDATE_ERR_DOWNLOAD,
     UPDATE_ERR_DAMAGED, UPDATE_ERR_ZIP, UPDATE_ERR_WRITE, UPDATE_ERR_INSTALL, UPDATE_ERR_CANCELLED,
+    UPDATE_ERR_TOO_LONG,
 };
 const char *update_error_text(int err);
+/* What the check's fetch of the latest release gave (http_get's result: the
+ * answer's length, -1 not reached, -2 longer than UPDATE_ANSWER_MAX, -3 the
+ * server said no) as one of the errors above: UPDATE_OK for an answer to
+ * read, UPDATE_ERR_ANSWER for an empty one, UPDATE_ERR_TOO_LONG for one too
+ * long (GitHub was reached: "couldn't reach" would send people looking at
+ * their Wi-Fi), else UPDATE_ERR_NET. */
+int update_check_error(long n);
 
 /* SHA-256 of a file, as hex: 0, -1. progress may be NULL. */
 int update_file_sha256(const char *path, char hex[65], http_progress_fn progress, void *ctx,
@@ -75,8 +93,9 @@ int update_file_sha256(const char *path, char hex[65], http_progress_fn progress
 /* Bytes free where path is (statvfs), and the card's cluster size. */
 int64_t update_free_space(const char *path, long *cluster);
 /* What staging zip_path needs on the card beyond the zip itself (its sd/
- * files rounded up to clusters, and a copy of the kernel), or -1. */
-int64_t update_stage_needs(const char *zip_path, long cluster, int64_t kernel_size);
+ * files rounded up to clusters, and the copies kept: kept_size, the kernel's
+ * and the player's sizes), or -1. */
+int64_t update_stage_needs(const char *zip_path, long cluster, int64_t kept_size);
 
 /* Unpack the release's sd/ from zip_path into STAGE/sd (STAGE created),
  * checking every file against about/SHA256SUMS; STAGE/READY is written last.

@@ -10,6 +10,7 @@
 #ifndef FATHOM_UI_ASSETS_H
 #define FATHOM_UI_ASSETS_H
 
+#include "ui/layout.h"
 #include "ui/theme.h"
 #include "ui/ui.h"
 
@@ -25,7 +26,8 @@ int ui_load_themes(const char *assets_dir, const char *user_dir, theme_t *themes
  * user_dir, as theme_t.file) or, with file "", to a new NAME.theme after its
  * name; the file written goes in saved. Written beside, then moved over, so a
  * power cut leaves the old file or the new one. 0 = written. ui_theme_delete
- * removes a NAME.theme (not a theme with its own folder): 0 = removed. */
+ * removes a NAME.theme, or a theme with its own folder (file "NAME/theme.ini":
+ * the folder and all in it, its pictures, layouts and fonts): 0 = removed. */
 int ui_theme_write(const char *user_dir, const theme_t *t, const char *file, char *saved, size_t cap);
 int ui_theme_delete(const char *user_dir, const char *file);
 
@@ -37,6 +39,26 @@ const ui_fonts_t *ui_theme_fonts(const theme_t *t);
  * (or it can't be used): the built-in symbol is drawn instead. Suitable as
  * ui_hooks_t.icon. */
 const lv_image_dsc_t *ui_theme_icon(const theme_t *t, int which);
+
+/* A size of a theme's font beside its five text sizes, for a layout that asks
+ * for one ("font = 40"); kept for next time, a few at most. NULL if there is
+ * no room for another or it can't be made. Suitable as ui_hooks_t.font_px. */
+const lv_font_t *ui_theme_font_px(const theme_t *t, int px, int face);   /* face: LFACE_* ([font] extra or not) */
+
+/* A picture of a theme's own, for its layouts: a PNG in its folder, no larger
+ * than the screen, read once. Only one theme's pictures are kept: asking for
+ * another theme's gives the first's memory back (nothing may still draw them).
+ * NULL if it can't be read or the theme's pictures would take more than
+ * LAYOUT_PICTURE_BUDGET. Suitable as ui_hooks_t.picture. */
+const lv_image_dsc_t *ui_theme_picture(const theme_t *t, const char *file);
+
+/* The theme t is the one in use now, its screens made again: what another
+ * theme had of its own (its pictures, the fonts at its layouts' own sizes) is
+ * given back. A theme with no pictures never asked for any, and the last
+ * one's stayed; and the fonts filled their few places for good, the next
+ * theme's sizes falling back to its nearest one. Suitable as
+ * ui_hooks_t.theme_applied. */
+void ui_theme_applied(const theme_t *t);
 
 /* The boot logo (logo.png in the assets folder, 320x240), decoded; NULL if
  * it's missing. ui_logo_release() frees it once nothing draws it. */

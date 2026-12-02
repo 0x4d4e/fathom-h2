@@ -264,6 +264,20 @@ int library_import_counts(library_t *lib, const char *old_db)
             ins, from, &lost, db);
     sqlite3_finalize(up);
     sqlite3_finalize(ins);
+    /* favourite albums, artists and playlists: by their keys, as they were (a library from before
+     * them has none; one whose table can't be read loses them: lost) */
+    sqlite3_stmt *fr = NULL, *fw = prep(db, "INSERT OR IGNORE INTO favs(kind, key, added) VALUES(?1, ?2, ?3)");
+    if (fw && sqlite3_prepare_v2(o, "SELECT kind, key, added FROM favs", -1, &fr, NULL) == SQLITE_OK) {
+        int r;
+        while ((r = sqlite3_step(fr)) == SQLITE_ROW) {
+            for (int c = 0; c < 3; c++) sqlite3_bind_value(fw, c + 1, sqlite3_column_value(fr, c));
+            sqlite3_step(fw);
+            sqlite3_reset(fw);
+        }
+        if (r != SQLITE_DONE) lost++;
+    }
+    sqlite3_finalize(fr);
+    sqlite3_finalize(fw);
     reset_all(db);
     if (sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
         fprintf(stderr, "library: what was played couldn't be saved: %s\n", sqlite3_errmsg(db));

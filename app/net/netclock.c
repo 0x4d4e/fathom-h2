@@ -14,7 +14,31 @@
 #include "core/datetime.h"
 #include "core/lang.h"
 
-int netclock_unset_at(int64_t t) { return t < NETCLOCK_FLOOR; }
+static volatile int64_t g_floor;         /* (tests: 0, the build's) */
+
+void netclock_set_floor(int64_t t) { g_floor = t; }
+
+/* The day of __DATE__ ("Dec  1 2026", the compiler's date when this file was
+ * built) at 00:00 UTC, or 0 if it doesn't read as one */
+static int64_t build_day(void)
+{
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *d = __DATE__;
+    int mon = 0, day = 0, year = 0;
+    for (int i = 0; i < 12; i++)
+        if (!memcmp(d, months + 3 * i, 3)) mon = i + 1;
+    if (!mon || sscanf(d + 3, "%d %d", &day, &year) != 2 || day < 1 || day > 31 || year < 2025) return 0;
+    return dt_days_from_civil(year, mon, day) * 86400;
+}
+
+int64_t netclock_floor(void)
+{
+    if (g_floor) return g_floor;
+    int64_t built = build_day() - 86400;
+    return built > NETCLOCK_FLOOR ? built : NETCLOCK_FLOOR;
+}
+
+int netclock_unset_at(int64_t t) { return t < netclock_floor(); }
 
 static int64_t (*g_now)(void);
 
@@ -90,7 +114,8 @@ void netclock_net_failed(const char *url)
 
 int netclock_take(int64_t got, int64_t now, int64_t back)
 {
-    return got > now - back && !netclock_unset_at(got);
+    if (netclock_unset_at(got)) return 0;
+    return got > now - back || got <= now - NETCLOCK_AHEAD;
 }
 
 static int digits(const char *s, int n, int *v)
@@ -160,12 +185,19 @@ int64_t netclock_parse_date(const char *head, size_t n)
  * holds the private key of an old certificate for that host, one that has
  * expired since, could still answer. That is rare (it needs a leaked key, not
  * just a network), and what they could do with it is limited: the time is
- * taken only from this answer's Date header, only if it's later than the
- * clock already is and not before 2025 (netclock_take), so the clock can only
- * be moved forward, never back to when some other expired certificate was
- * valid. (After the clock was set by hand, a day back is allowed too: the
- * answer may correct a time set a little ahead, but no more than that.) A clock moved too far forward makes certificates look expired (HTTPS
- * fails, as it did before) until NTP answers and sets it right.
+ * taken only from this answer's Date header, and never one before the day
+ * this player was built (netclock_floor), so the clock can't be moved back
+ * further than the release is old: that is all such a key could re-open
+ * (NTP, unauthenticated, is held to the same floor: clockset.c).
+ *
+ * Forward, the answer is always taken. Back, only when the clock is a day or
+ * more ahead of it (netclock_take): NTP once answered with a time years away
+ * (an open network, a rogue DHCP server naming its own NTP server) and the
+ * player kept it for the next start; on a network that blocks NTP, the case
+ * this answer exists for, nothing else would ever set it right, and every
+ * certificate would look expired. Less than a day ahead, the clock is kept
+ * (after it was set by hand, a day back is allowed too: a time set a little
+ * ahead is corrected).
  */
 #include <errno.h>
 #include <netdb.h>

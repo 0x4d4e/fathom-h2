@@ -65,6 +65,7 @@ static int q_n, q_running;            /* (the background's queue, below) */
 static dns_resolve_fn g_resolve;      /* (for the prefetch: the last ones used) */
 static dns_free_fn g_free;
 static int g_v4;                      /* dnscache_ipv4_only */
+static unsigned g_gen;                /* dnscache_flush's count: a lookup begun before one isn't kept */
 
 void dnscache_ipv4_only(int on) { g_v4 = on; }
 
@@ -91,6 +92,18 @@ void dnscache_test_reset(void)
     pthread_mutex_lock(&mu);
     memset(cache, 0, sizeof cache);
     pthread_mutex_unlock(&mu);
+}
+
+void dnscache_flush(void)
+{
+    pthread_mutex_lock(&mu);
+    int had = 0;
+    for (int i = 0; i < ENTRIES; i++) had += cache[i].at != 0;
+    memset(cache, 0, sizeof cache);
+    q_n = 0;                              /* (the background's queue: the old network's wishes) */
+    g_gen++;
+    pthread_mutex_unlock(&mu);
+    if (had) fprintf(stderr, "dns: another network: %d kept names forgotten\n", had);
 }
 
 int dnscache_test_idle(void)
@@ -222,6 +235,7 @@ int dnscache_getaddrinfo(const char *node, const char *service, const struct add
         }
         return resolve(node, service, hints, res);   /* (too many out: as without the cache) */
     }
+    unsigned gen = g_gen;
     pthread_mutex_unlock(&mu);
 
     struct addrinfo *got = NULL;
@@ -229,7 +243,7 @@ int dnscache_getaddrinfo(const char *node, const char *service, const struct add
     LAT("dns: %s looked up (%d) in %u ms", node, rc, now_ms() - t0);
     pthread_mutex_lock(&mu);
     if (rc == 0) {
-        keep(node, hints, got);
+        if (gen == g_gen) keep(node, hints, got);   /* (asked on the network before: not kept) */
         pthread_mutex_unlock(&mu);
         *res = got;                       /* (the real result: freed by the real free) */
         return 0;
@@ -278,6 +292,7 @@ static void *prefetch_run(void *arg)
         q_n--;
         dns_resolve_fn resolve = g_resolve;
         dns_free_fn real_free = g_free;
+        unsigned gen = g_gen;
         pthread_mutex_unlock(&mu);
         /* Asked whatever is kept (who queued it saw to that): the answer
          * replaces it. A name that's gone for good loses its old address;
@@ -290,8 +305,9 @@ static void *prefetch_run(void *arg)
         int rc = resolve(w.host, ps, &h, &got);
         LAT("dns: %s looked up behind (%d) in %u ms", w.host, rc, now_ms() - t0);
         pthread_mutex_lock(&mu);
-        if (rc == 0) keep(w.host, &h, got);
-        else if (rc != EAI_AGAIN) {
+        int same_net = gen == g_gen;         /* (the network changed meanwhile: nothing of it kept) */
+        if (same_net && rc == 0) keep(w.host, &h, got);
+        else if (same_net && rc != EAI_AGAIN) {
             entry_t *e = find(w.host, &h);
             if (e) e->at = 0;
         }

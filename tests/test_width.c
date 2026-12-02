@@ -106,7 +106,8 @@ static int write_left(const char *path, unsigned frames)
 static void play_at(const char *path, int width, keep_t *k, eng_status_t *st)
 {
     memset(k, 0, sizeof *k);
-    audio_output_t out = {k_open, k_write, k_delay, k_nop, k_nop, k_pause, k_nop, k_describe, k, NULL, NULL, NULL, NULL};
+    audio_output_t out = {.open = k_open, .write = k_write, .delay = k_delay, .drain = k_nop, .flush = k_nop,
+                          .pause = k_pause, .close = k_nop, .describe = k_describe, .ctx = k};
     engine_t *e = engine_new(&out);
     engine_set_width(e, width);
     engine_play(e, path, 1);

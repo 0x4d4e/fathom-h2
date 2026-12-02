@@ -24,9 +24,11 @@ typedef struct {
 void wifictry_init(wifictry_t *t);
 /* A network that says cc: `weight` votes (the one joined counts for more) */
 void wifictry_vote(wifictry_t *t, const char *cc, int weight);
-/* The country they say: the only one heard (a single router will do: few
- * routers say one), or of several the most votes, 2 at least and more than
- * any other; NULL if none is that clear. */
+/* The country they say: the most votes, 2 at least and more than any other;
+ * NULL if none is that clear. The network joined (3 votes) is enough by
+ * itself, or two other routers that agree; a single router that isn't the one
+ * joined isn't (a neighbour's saying US kept a home network on channel 12 or
+ * 13 from being joined: the review's decision 1, 2026-12-01). */
 const char *wifictry_pick(const wifictry_t *t);
 
 #endif

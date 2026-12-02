@@ -116,5 +116,7 @@ void cf_batch_status(cf_batch_t *st);
 /* A cover the batch kept, to store (library_store_found_cover): 1 and the
  * album and its thumbnails, or 0. */
 int  cf_batch_take(int64_t *album, uint16_t *large, uint16_t *small);
+/* Whether cf_batch_take has one to give (1), without taking it. */
+int  cf_batch_pending(void);
 
 #endif

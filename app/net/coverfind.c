@@ -15,6 +15,7 @@
 
 #include "library/keys.h"   /* key_is_various */
 #include "net/json.h"
+#include "net/neturl.h"
 
 #define CF_MAX 8                     /* matches a find shows */
 #define ANSWER_MAX (256 * 1024)      /* a search's answer */
@@ -131,17 +132,6 @@ void cf_norm(const char *in, int title, char *out, size_t cap)
 
 /* ---------- the searches ---------- */
 
-static size_t url_put(char *out, size_t o, size_t cap, const char *s, int plus)
-{
-    for (const unsigned char *c = (const unsigned char *)s; *c && o + 4 < cap; c++) {
-        if (isalnum(*c) || *c == '-' || *c == '.' || *c == '_') out[o++] = (char)*c;
-        else if (*c == ' ' && plus) out[o++] = '+';
-        else o += (size_t)snprintf(out + o, cap - o, "%%%02X", *c);
-    }
-    out[o < cap ? o : cap - 1] = '\0';
-    return o;
-}
-
 /* A phrase for MusicBrainz's search ("..." with " and \ escaped) */
 static void lucene_phrase(const char *s, char *out, size_t cap)
 {
@@ -164,7 +154,7 @@ void cf_mb_url(const cf_album_t *a, char *out, size_t cap)
     snprintf(q, sizeof q, "releasegroup:%s AND artist:%s", t, ar);
     size_t o = (size_t)snprintf(out, cap, "https://musicbrainz.org/ws/2/release-group/?query=");
     if (o >= cap) return;
-    o = url_put(out, o, cap, q, 0);
+    o = net_url_put(out, o, cap, q, 0);
     snprintf(out + o, cap - o, "&fmt=json&limit=%d", CF_MAX);
 }
 
@@ -174,7 +164,7 @@ void cf_apple_url(const cf_album_t *a, char *out, size_t cap)
     snprintf(term, sizeof term, "%s %s", key_is_various(a->artist) ? "" : a->artist, a->title);
     size_t o = (size_t)snprintf(out, cap, "https://itunes.apple.com/search?media=music&entity=album&limit=%d&term=", CF_MAX);
     if (o >= cap) return;
-    url_put(out, o, cap, term[0] == ' ' ? term + 1 : term, 1);
+    net_url_put(out, o, cap, term[0] == ' ' ? term + 1 : term, 1);
 }
 
 static int year_of(const char *date) { return date && isdigit((unsigned char)date[0]) ? atoi(date) : 0; }
@@ -198,6 +188,7 @@ int cf_parse_mb(const char *json, size_t len, const cf_album_t *a, cf_match_t *o
         char id[64] = "", date[32] = "";
         memset(&m, 0, sizeof m);
         if (!json_member(g, "id", &v) || json_string(v, id, sizeof id) <= 0) continue;
+        if (strspn(id, "0123456789abcdefABCDEF-") != strlen(id)) continue;   /* (a MusicBrainz id: put in an address) */
         if (json_member(g, "title", &v)) json_string(v, m.title, sizeof m.title);
         if (json_member(g, "first-release-date", &v)) json_string(v, date, sizeof date);
         if (json_member(g, "score", &v)) m.relevance = (int)json_int(v, 0);
@@ -239,6 +230,7 @@ int cf_parse_apple(const char *json, size_t len, const cf_album_t *a, cf_match_t
         char *size = strstr(img, "100x100bb");      /* the same picture at 300 px (shown at 136) */
         if (size) snprintf(m.image, sizeof m.image, "%.*s300x300bb%s", (int)(size - img), img, size + 9);
         else snprintf(m.image, sizeof m.image, "%s", img);
+        if (!net_url_ok(m.image, sizeof m.image, NET_URL_PUBLIC)) continue;   /* (fetched: never a home network's host) */
         m.year = year_of(date);
         m.source = CF_APPLE;
         m.relevance = 100 - order;
@@ -931,6 +923,14 @@ void cf_batch_status(cf_batch_t *st)
     pthread_mutex_lock(&C.mu);
     *st = C.bst;
     pthread_mutex_unlock(&C.mu);
+}
+
+int cf_batch_pending(void)
+{
+    pthread_mutex_lock(&C.mu);
+    int r = C.n_kept > 0;
+    pthread_mutex_unlock(&C.mu);
+    return r;
 }
 
 int cf_batch_take(int64_t *album, uint16_t *large, uint16_t *small)

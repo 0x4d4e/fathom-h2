@@ -86,6 +86,12 @@ add_executable(shuffle-sim tools/shuffle-sim/main.c)
 target_link_libraries(shuffle-sim PRIVATE fathom_simlib)
 target_compile_options(shuffle-sim PRIVATE ${FATHOM_WARNINGS})
 
+# btconv-table: writes app/audio/btconv_48k.inc (tools/btconv-table/main.c)
+add_executable(btconv-table tools/btconv-table/main.c app/audio/btconv.c app/audio/eq.c)
+target_compile_definitions(btconv-table PRIVATE BTCONV_NO_STORED)
+target_include_directories(btconv-table PRIVATE app)
+target_link_libraries(btconv-table PRIVATE m)
+
 # make-bitperfect: FLAC test files with known samples (tools/bitperfect)
 add_executable(make-bitperfect tools/bitperfect/make_signals.c)
 target_link_libraries(make-bitperfect PRIVATE PkgConfig::PLAYER_DEPS)
@@ -149,11 +155,20 @@ fathom_test(crossfeed LIBS fathom_player INCLUDES tests CWD)
 fathom_test(width LIBS fathom_player INCLUDES tests CWD)
 fathom_test(tempo LIBS fathom_player m)
 fathom_test(theme LIBS fathom_core CWD)
+# Layout files (app/ui/layout.c): read, refused with the reason, placed; Fathom's own are the ones compiled in
+fathom_test(layout LIBS fathom_core CWD)
+add_test(NAME layouts_embedded COMMAND python3 tools/themes/embed_layouts.py --check WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+# The stand-alone checker people without a build use (tools/themes/fathom_theme_check.py): the same names, the
+# same answers on the cases file, and the same as theme-check says of a set of themes
+add_test(NAME theme_checker COMMAND python3 tools/themes/test_checker.py $<TARGET_FILE:theme-check> WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+# THEMES.md's and the agents' brief's tables of names are layout_names.def's, and their example layouts are read without a word
+add_test(NAME theme_docs COMMAND python3 tools/themes/names_doc.py --check WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 fathom_test(coverflow LIBS fathom_core)
 fathom_test(glyphpack LIBS fathom_core)
 fathom_test(scripts LIBS fathom_player pthread)
 fathom_test(packfetch LIBS fathom_player)
 fathom_test(eq LIBS fathom_player)
+fathom_test(meter LIBS fathom_player m)
 fathom_test(gain LIBS fathom_player)
 fathom_test(radio LIBS fathom_player CWD)
 fathom_test(rfmeta LIBS fathom_player)
@@ -164,10 +179,16 @@ target_compile_options(profile-library PRIVATE ${FATHOM_WARNINGS})
 
 fathom_test(player LIBS fathom_player)
 fathom_test(engine LIBS fathom_player)
+fathom_test(out_bt LIBS fathom_player pthread)
 fathom_test(groups LIBS fathom_player)
 fathom_test(scan LIBS fathom_player pthread)
 fathom_test(reader LIBS fathom_player pthread CWD)
 fathom_test(tags LIBS fathom_player)
+# The same, with the tags' reader's fseek as the H2's (a 32-bit long, tests/fseek32.h): its own
+# tags.c, built as the player's is, in place of the library's
+fathom_test(tags32 MAIN tests/test_tags.c SOURCES app/library/tags.c LIBS fathom_player
+  DEFS $<TARGET_PROPERTY:fathom_player,COMPILE_DEFINITIONS>)
+target_compile_options(test_tags32 PRIVATE -include ${CMAKE_SOURCE_DIR}/tests/fseek32.h)
 fathom_test(sort LIBS fathom_player)
 fathom_test(cue LIBS fathom_player)
 # Lyrics: an LRC's lines and times, the tags' lyrics, where they're kept, the lookup online
@@ -201,7 +222,9 @@ fathom_test(batlog LIBS fathom_core)
 fathom_test(wifitxt LIBS fathom_core)
 fathom_test(wifiwhy LIBS fathom_core)
 fathom_test(wifictry LIBS fathom_core)
+fathom_test(pods LIBS fathom_core)
 fathom_test(fsafe LIBS fathom_core)
+fathom_test(logtrim LIBS fathom_core)
 fathom_test(settings LIBS fathom_core)
 fathom_test(lang LIBS fathom_core)
 fathom_test(dnscache SOURCES app/net/dnscache.c INCLUDES app LIBS pthread)
@@ -236,9 +259,13 @@ fathom_sh_test(startup)
 fathom_sh_test(fathom_usbdisk)
 # fathom-ssh: the password's hash, SSH as the settings say, two calls at once
 fathom_sh_test(fathom_ssh)
+# fathom-share (the network drive): one mdnsd while on, none after off, a stubborn or
+# left-over one included
+fathom_sh_test(fathom_share)
 # device/shell.c on the host: commands run for the workers (output, status, deadline, no
 # fork), and what the Wi-Fi worker reads of wpa_supplicant's answers
 fathom_test(shell LIBS pthread INCLUDES app)     # (device/shell.c: core/clock.h)
+fathom_test(uevent INCLUDES device)                # (device/uevent_msg.h: fathom-usbrole's uevents)
 # fathom-wifi and fathom-bt against stand-ins for wpa_cli, udhcpc and bluetoothctl
 fathom_sh_test(fathom_wifi)
 fathom_sh_test(fathom_bt)
@@ -253,7 +280,15 @@ add_executable(fwcopy tools/fwcopy/main.c bootloader/fathom/fwcopy.c)   # (on a 
 target_include_directories(fwcopy PRIVATE bootloader/fathom)
 target_compile_options(fwcopy PRIVATE ${FATHOM_WARNINGS})
 file(GLOB FATHOM_THEMES ${CMAKE_SOURCE_DIR}/assets/themes/*.theme)
-add_test(NAME themes COMMAND theme-check --strict ${FATHOM_THEMES})
+# ...and Fathom's own themes that are folders (Hifi system, Nocturne, Shell, Side A, Side B: layouts, and pictures)
+file(GLOB FATHOM_THEME_ENTRIES LIST_DIRECTORIES true ${CMAKE_SOURCE_DIR}/assets/themes/*)
+set(FATHOM_THEME_DIRS)
+foreach(e ${FATHOM_THEME_ENTRIES})        # (folders only: the files beside them are pictures and layouts of the single-file themes)
+  if(IS_DIRECTORY ${e})
+    list(APPEND FATHOM_THEME_DIRS ${e})
+  endif()
+endforeach()
+add_test(NAME themes COMMAND theme-check --strict ${FATHOM_THEMES} ${FATHOM_THEME_DIRS})
 add_test(NAME shuffle_sim_smoke COMMAND shuffle-sim --synthetic 3000 --trials 3)
 
 # --- desktop simulator ---
@@ -261,6 +296,13 @@ if(FATHOM_BUILD_SIM)
   add_subdirectory(sim)
   # device/input.c on the host (its Linux headers faked in tests/fake; it needs LVGL's for ui.h)
   fathom_test(input INCLUDES tests/fake app INCLUDES_BEFORE LIBS lvgl)
+  # Drawn as the H2 draws (only what changed, each changed rectangle sent to the panel): nothing may be left over
+  # on the panel, in the built-in themes and in one with layouts of its own
+  add_test(NAME ui_stale COMMAND fathom-sim --stale-check --themes tests/data/themes WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  # ...in the first example themes (tests/data/example-themes): Spin's Home has more rows than its lists (the rows'
+  # pictures were once shaped for more rows than they had memory for), Night Grid's pictures, Dial's
+  # needle, a strip of frames turning
+  add_test(NAME ui_stale_examples COMMAND fathom-sim --stale-check --themes tests/data/example-themes WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   # A theme's own files (app/ui/assets.c, fonts.c): what a made-up theme may cost at start-up
   fathom_test(assets SOURCES app/ui/assets.c app/ui/fonts.c INCLUDES tests LIBS fathom_player lvgl
     DEFS FATHOM_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")

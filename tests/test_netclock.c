@@ -87,8 +87,33 @@ static void year_tests(void)
     /* after the clock was set by hand: back a day at most */
     CHECK(netclock_take(nov - 3600, nov, NETCLOCK_HAND_BACK));
     CHECK(netclock_take(nov - 86399, nov, NETCLOCK_HAND_BACK));
-    CHECK(!netclock_take(nov - 86400, nov, NETCLOCK_HAND_BACK));
     CHECK(!netclock_take(utc(2024, 12, 31, 23, 0, 0), utc(2025, 1, 1, 0, 0, 0), NETCLOCK_HAND_BACK));
+    /* the clock a day or more ahead (a far-future time from NTP, kept for
+     * this start): the answer puts it back, set by hand or not */
+    int64_t far = utc(2040, 1, 1, 0, 0, 0);
+    CHECK(netclock_take(nov, far, 0));
+    CHECK(netclock_take(nov, nov + NETCLOCK_AHEAD, 0));
+    CHECK(!netclock_take(nov, nov + NETCLOCK_AHEAD - 1, 0));    /* less: kept */
+    CHECK(netclock_take(nov - 86400, nov, NETCLOCK_HAND_BACK));
+    CHECK(netclock_take(nov, far, NETCLOCK_HAND_BACK));
+    CHECK(!netclock_take(utc(2024, 6, 1, 0, 0, 0), far, 0));   /* but never before the floor */
+}
+
+/* The floor is the day before this file was built: never a time before it */
+static void floor_tests(void)
+{
+    netclock_set_floor(0);
+    int64_t now = (int64_t)time(NULL), f = netclock_floor();
+    CHECKF(f > now - 3 * 86400 && f <= now, "floor %lld, now %lld", (long long)f, (long long)now);
+    CHECK(f >= NETCLOCK_FLOOR);
+    CHECK(netclock_unset_at(f - 1) && !netclock_unset_at(f));
+    CHECK(netclock_unset_at(utc(2025, 6, 1, 0, 0, 0)));        /* (built after then) */
+    CHECK(!netclock_unset());
+    /* back, from far ahead, to a time before the build: not taken */
+    CHECK(!netclock_take(f - 30 * 86400, utc(2040, 1, 1, 0, 0, 0), 0));
+    CHECK(netclock_take(f + 86400, utc(2040, 1, 1, 0, 0, 0), 0));
+    CHECK(!netclock_take(f - 3600, 0, 0));                       /* nor forward to one */
+    netclock_set_floor(NETCLOCK_FLOOR);
 }
 
 #ifdef FATHOM_HAVE_MBEDTLS
@@ -360,6 +385,8 @@ static void test_ensure(void)
 
 int main(void)
 {
+    /* (the dates below are of 2026-11: the floor as before the build date) */
+    netclock_set_floor(NETCLOCK_FLOOR);
     test_ensure();
     /* asking for the time now: once per want, and not when the clock is set */
     CHECK(!netclock_wanted());
@@ -400,6 +427,7 @@ int main(void)
 
     parse_tests();
     year_tests();
+    floor_tests();
 #ifdef FATHOM_HAVE_MBEDTLS
     https_both();
 #else

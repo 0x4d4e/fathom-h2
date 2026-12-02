@@ -1044,6 +1044,53 @@ static void test_library(void)
         CHECK(library_art(lib, aa, LIB_ART_SMALL, s0) == 0 && library_art(lib, aa, LIB_ART_LARGE, l0) == 0);
         CHECK(library_art(lib, 0, LIB_ART_SMALL, s1) == -1 && library_art(lib, aa + 1000, LIB_ART_SMALL, s1) == -1);
         CHECK(library_art(lib, aa, 77, s1) == -1);                   /* (no such size) */
+        /* its preview: the list cover's 6x6 cells, each their pixels' mean */
+        {
+            uint16_t want[LIB_TINY * LIB_TINY], got[LIB_TINY * LIB_TINY];
+            for (int cy = 0; cy < LIB_TINY; cy++)
+                for (int cx = 0; cx < LIB_TINY; cx++) {
+                    unsigned rs = 0, gs = 0, bs = 0, cnt = 0;
+                    for (int y = cy * LIB_ART_SMALL / LIB_TINY; y < (cy + 1) * LIB_ART_SMALL / LIB_TINY; y++)
+                        for (int x = cx * LIB_ART_SMALL / LIB_TINY; x < (cx + 1) * LIB_ART_SMALL / LIB_TINY; x++, cnt++) {
+                            uint16_t v = s0[y * LIB_ART_SMALL + x];
+                            rs += v >> 11; gs += (v >> 5) & 63; bs += v & 31;
+                        }
+                    want[cy * LIB_TINY + cx] = (uint16_t)(((rs / cnt) << 11) | ((gs / cnt) << 5) | (bs / cnt));
+                }
+            unsigned char *tb = NULL;
+            size_t tl = 0;
+            CHECK(library_tiny_load(lib, &tb, &tl) == 0 && tl >= (size_t)(aa + 1) * LIB_TINY_SLOT);
+            CHECK(library_tiny_get(tb, tl, aa, got) == 0 && !memcmp(got, want, sizeof want));
+            CHECK(library_tiny_get(tb, tl, aa + 1000, got) == -1 && library_tiny_get(tb, tl, 0, got) == -1);
+            CHECK(!library_tiny_built(tb, tl));                      /* (written with the covers: not built from them) */
+            library_tiny_free(tb, tl);
+            /* made again from the covers stored (a library from before previews) */
+            char tiny[700];
+            snprintf(tiny, sizeof tiny, "%s/tiny.pack", art);
+            CHECK(truncate(tiny, 0) == 0);
+            CHECK(library_tiny_load(lib, &tb, &tl) == 1 && !tb);   /* (none made yet) */
+            int64_t next = 0;
+            int r = 0, calls = 0;
+            while ((r = library_tiny_build(lib, &next, 1)) == 0 && calls < 100000) calls++;
+            CHECK(r == 1 && calls >= 1);
+            CHECK(library_tiny_load(lib, &tb, &tl) == 0 && library_tiny_built(tb, tl));
+            CHECK(library_tiny_get(tb, tl, aa, got) == 0 && !memcmp(got, want, sizeof want));
+            /* a file grown past the limit (a slot's end could pass it once): what fits is read */
+            library_tiny_free(tb, tl);
+            CHECK(truncate(tiny, (off_t)LIB_TINY_MAX_BYTES + LIB_TINY_SLOT) == 0);
+            CHECK(library_tiny_load(lib, &tb, &tl) == 0 && tl <= LIB_TINY_MAX_BYTES && tl % LIB_TINY_SLOT == 0);
+            CHECK(library_tiny_built(tb, tl) && library_tiny_get(tb, tl, aa, got) == 0 && !memcmp(got, want, sizeof want));
+            /* a damaged slot isn't shown (in a copy: the file is mapped read only) */
+            unsigned char *cp = malloc(tl);
+            CHECK(cp != NULL);
+            if (cp) {
+                memcpy(cp, tb, tl);
+                if (tl >= (size_t)(aa + 1) * LIB_TINY_SLOT) cp[aa * LIB_TINY_SLOT + 10] ^= 0x55;
+                CHECK(library_tiny_get(cp, tl, aa, got) == -1);
+                free(cp);
+            }
+            library_tiny_free(tb, tl);
+        }
         library_close(lib);
         struct stat pst;
         CHECK(stat(small, &pst) == 0 && pst.st_size > 0 && stat(large, &pst) == 0 && pst.st_size > 0);
@@ -1112,6 +1159,13 @@ static void test_library(void)
     int64_t eid = album_id_of(db, "Album E");
     uint16_t *px = malloc((size_t)LIB_ART_SMALL * LIB_ART_SMALL * 2);
     CHECK(did > 0 && eid == did && px && library_art(lib, eid, LIB_ART_SMALL, px) == -1);
+    {   /* (the id used again: no preview of D's cover left for E) */
+        unsigned char *tb = NULL;
+        size_t tl = 0;
+        uint16_t got[LIB_TINY * LIB_TINY];
+        if (library_tiny_load(lib, &tb, &tl) == 0) CHECK(library_tiny_get(tb, tl, eid, got) == -1);
+        library_tiny_free(tb, tl);
+    }
     free(px);
     library_close(lib);
 

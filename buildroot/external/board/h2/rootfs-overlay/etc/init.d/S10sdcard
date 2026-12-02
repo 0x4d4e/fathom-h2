@@ -1,10 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms under GPLv3 section 7: see LICENSE.
-# The microSD card taken out and put back while the H2 runs: busybox's uevent
-# listens to the kernel's uevents (asleep until one comes: no polling) and
-# runs fathom-sdcard for each, which stops Fathom when the card goes and
-# starts it again when it's back. After S01bootlog's mount, before the player.
+# The microSD card taken out and put back while the H2 runs: fathom-usbrole
+# (S45usbrole) listens to the kernel's uevents (asleep until one comes: no
+# polling) and runs fathom-sdcard for the card's disk's, which stops Fathom
+# when the card goes and starts it again when it's back. (busybox's uevent,
+# started here, did it in a process of its own, and ran a shell for every
+# event.) Here, after S01bootlog's mount: no card, the screen says so.
 #
 # At shutdown (rcK, after the player, Wi-Fi and Bluetooth have stopped) the
 # card is let go of and unmounted here, so its FAT is left clean: init's own
@@ -32,12 +34,9 @@ release() {
 
 case "$1" in
 start)
-    start-stop-daemon -S -b -m -p /var/run/sdcard.pid -x /sbin/uevent -- /usr/libexec/fathom-sdcard
     card_mounted || /usr/libexec/fathom-sdcard check    # no card at start-up: the screen says so
     ;;
 stop)
-    start-stop-daemon -K -q -p /var/run/sdcard.pid
-    rm -f /var/run/sdcard.pid
     release
     ;;
 esac

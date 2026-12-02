@@ -63,10 +63,11 @@ void shuf_default_opts(shuf_opts_t *o, int64_t now)
     o->first = -1;
 }
 
-/* ---- sorting helpers (qsort has no context argument, so use a file-static pointer;
- *      shuf_build is not re-entrant across threads) ---- */
+/* ---- sorting helpers (qsort has no context argument: a pointer of the
+ *      file's, one per thread, as a big Shuffle all's order is made on a
+ *      worker while the UI's thread may shuffle an album) ---- */
 
-static const unit_t *g_units;
+static _Thread_local const unit_t *g_units;
 
 static int cmp_member(const void *a, const void *b)
 {
@@ -164,8 +165,8 @@ static int cmp_u32(const void *a, const void *b)
 
 static fx_t freshness_of(const shuf_track_t *t, int64_t now)
 {
-    if (t->last_played <= 0) return FX_ONE;
-    int64_t secs = now - t->last_played;
+    if (t->last_played == 0) return FX_ONE;
+    int64_t secs = now - (int64_t)t->last_played;
     if (secs <= 0) return 0;
     return secs >= FRESH_SECONDS ? FX_ONE : (secs << 32) / FRESH_SECONDS;
 }

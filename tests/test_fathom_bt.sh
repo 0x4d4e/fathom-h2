@@ -310,6 +310,7 @@ end
 # --- fathom-bluetooth: hci0 looked for ten times a second, no fixed wait after it ---
 mkdir -p $T/drv
 sed -e "s#^DRV=.*#DRV=$T/drv#" -e "s#^FW=.*#FW=$T/patch.hcd#" -e "s#^HCI=.*#HCI=$T/hci0#" -e "s#^HCIWAIT=[^ ]*#HCIWAIT=8#" \
+    -e "s#^MODS=.*#MODS=$T/mods#" -e "s#^PROCMODS=.*#PROCMODS=$T/procmods#" \
     $SRC/usr/sbin/fathom-bluetooth > $T/fathom-bluetooth
 chmod +x $T/fathom-bluetooth; : > $T/patch.hcd
 rm -f $T/bin/fathom-bluetooth
@@ -323,8 +324,41 @@ check "chip on: no hci0 in the wait: said, exit 1" '[ $rc = 1 ] && [ "$out" = "b
 rm -f $T/patch.hcd; : > $T/hci0
 out=$($T/fathom-bluetooth on); rc=$?
 check "chip on: no firmware patch: said, started all the same" '[ $rc = 0 ] && echo "$out" | grep -q "no firmware patch" && echo "$out" | grep -q "on (hci0)"'
-rm -rf $T/drv
+# The driver's modules from the card (the review's decision 6): loaded in order by
+# "on", the chip bound by the driver as it loads; unloaded in the other order by "off"
+mkdir -p $T/mods; for m in crc16 bluetooth btbcm hci_uart; do : > $T/mods/$m.ko; done; : > $T/procmods
+cat > $T/bin/insmod <<X
+#!/bin/sh
+[ -f $T/st/insmod-fails ] && [ "\$(basename \$1 .ko)" = "\$(cat $T/st/insmod-fails)" ] && exit 1
+echo "insmod \$(basename \$1 .ko)" >> $T/st/mods
+echo "\$(basename \$1 .ko) 1000 0" >> $T/procmods
+[ "\$(basename \$1)" = hci_uart.ko ] && [ ! -f $T/st/no-drv ] && { mkdir -p $T/drv; : > $T/drv/serial0-0; ( sleep 0.2; : > $T/hci0 ) & }
+exit 0
+X
+cat > $T/bin/rmmod <<X
+#!/bin/sh
+echo "rmmod \$1" >> $T/st/mods
+grep -v "^\$1 " $T/procmods > $T/procmods.n; mv $T/procmods.n $T/procmods
+[ "\$1" = hci_uart ] && rm -rf $T/drv
+exit 0
+X
+chmod +x $T/bin/insmod $T/bin/rmmod
+rm -rf $T/drv $T/hci0; : > $T/st/mods; : > $T/patch.hcd
 out=$($T/fathom-bluetooth on); rc=$?
-check "chip on: no driver: said, exit 1" '[ $rc = 1 ] && [ "$out" = "bluetooth: no driver" ]'
+check "chip on, driver not loaded: its four modules loaded in order, hci0: on" '[ $rc = 0 ] && [ "$out" = "bluetooth: on (hci0)" ] && [ "$(tr "\n" "|" < $T/st/mods)" = "insmod crc16|insmod bluetooth|insmod btbcm|insmod hci_uart|" ]'
+: > $T/st/mods
+out=$($T/fathom-bluetooth on); rc=$?
+check "chip on again: nothing loaded again, the chip bound again" '[ $rc = 0 ] && [ ! -s $T/st/mods ] && [ "$(cat $T/drv/bind)" = serial0-0 ]'
+: > $T/st/mods; rm -f $T/hci0
+echo "rfcomm 49152 0 - Live 0x00000000" >> $T/procmods      # (loaded by fathom-avrcp for Bose headphones)
+out=$($T/fathom-bluetooth off)
+check "chip off: unbound, then the modules unloaded, rfcomm (it holds bluetooth) and the last loaded first" '[ "$out" = "bluetooth: off" ] && [ "$(tr "\n" "|" < $T/st/mods)" = "rmmod rfcomm|rmmod hci_uart|rmmod btbcm|rmmod bluetooth|rmmod crc16|" ] && [ ! -s $T/procmods ]'
+: > $T/st/mods; echo btbcm > $T/st/insmod-fails
+out=$($T/fathom-bluetooth on); rc=$?
+check "chip on: a module that won't load: said, those loaded unloaded, exit 1" '[ $rc = 1 ] && echo "$out" | grep -q "can.t load its driver" && [ ! -s $T/procmods ] && grep -q "rmmod bluetooth" $T/st/mods'
+rm -f $T/st/insmod-fails; : > $T/st/no-drv; : > $T/st/mods
+out=$($T/fathom-bluetooth on); rc=$?
+check "chip on: loaded, but no driver: said, unloaded, exit 1" '[ $rc = 1 ] && [ "$out" = "bluetooth: no driver" ] && [ ! -s $T/procmods ]'
+rm -f $T/st/no-drv
 
 finish

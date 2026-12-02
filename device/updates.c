@@ -6,6 +6,8 @@
  * of main.c, where it stood. */
 #include "main_int.h"
 
+#include <errno.h>
+
 /* ---- updates (Settings > About > Check for updates) ----
  * When asked, or a quiet check by itself three times a day with Check automatically
  * on (auto_update_poll); downloads and installs only ever when asked.
@@ -86,12 +88,64 @@ void boot_started(void)
     }
 }
 
+/* ---- an update's new player (fathom/player-new) ----
+ * The install keeps the player it replaces (fathom/bin/fathom-player.prev)
+ * and leaves this mark, the release's name in it (net/update.c). The player
+ * removes it once it reaches its main loop. Until then S90fathom counts its
+ * quick exits, and after three it puts the one before back, the mark moved to
+ * player-fell-back for that one to say so (boot_markers). Not once the new
+ * player has begun bringing the library up to date: the one before would
+ * open a database it can't read (one it doesn't know is newer, and writes
+ * into as if it were its own), so S90fathom then leaves things as they are. */
+#define PLAYER_NEW CARD_DIR "/fathom/player-new"
+#define PLAYER_FELL_BACK CARD_DIR "/fathom/player-fell-back"
+
+void player_started(void)
+{
+    if (!unlink(PLAYER_NEW)) fprintf(stderr, "update: the new player started\n");
+}
+
+/* (library_open, just before it changes the database's schema: from 0 for a
+ * new one) "library" added to the mark, on the card before anything of the
+ * upgrade is. If it can't be added, the mark goes: no going back either way. */
+void player_library_upgrade(int from)
+{
+    if (access(PLAYER_NEW, F_OK)) return;
+    int fd = open(PLAYER_NEW, O_WRONLY | O_APPEND | O_CLOEXEC);
+    int ok = fd >= 0 && write(fd, "library\n", 8) == 8 && fsync(fd) == 0;
+    if (fd >= 0 && close(fd)) ok = 0;
+    if (!ok && unlink(PLAYER_NEW)) fprintf(stderr, "update: can't note the library's upgrade by the new player: %s\n", strerror(errno));
+    fprintf(stderr, "update: the new player brings the library up from version %d: the one before can't be put back now\n", from);
+}
+
+/* The new player didn't start, and S90fathom put this one back: said once,
+ * with the version that didn't start (the release's name in the mark). */
+static void player_fell_back(void)
+{
+    FILE *f = fopen(PLAYER_FELL_BACK, "re");
+    if (!f) return;
+    char rel[160] = "";
+    if (!fgets(rel, sizeof rel, f)) rel[0] = '\0';
+    fclose(f);
+    rel[strcspn(rel, "\r\n")] = '\0';
+    const char *v = strncmp(rel, "fathom-h2-", 10) ? rel : rel + 10;
+    fprintf(stderr, "update: the new player (%s) didn't start: S90fathom put this one back\n", rel[0] ? rel : "?");
+    char t[300];
+    if (v[0]) tr_fill(t, sizeof t, "Fathom %s couldn't start, so the version before is back. Its log is fathom/player-crash.log on the card.", v, NULL);
+    else snprintf(t, sizeof t, "%s", tr("The update couldn't start, so the version before is back. Its log is fathom/player-crash.log on the card."));
+    ui_toast(t, 8000);
+    unlink(PLAYER_FELL_BACK);
+}
+
 /* The card can't be written (the kernel made it read-only after an error, or
  * its lock switch is on): nothing is saved, which would otherwise go unsaid.
- * Once a session. (/proc/mounts: statvfs would read the whole FAT first.) */
+ * Once a session. (/proc/mounts: statvfs would read the whole FAT first.)
+ * Nor is anything set this session when settings.ini was there but not read
+ * whole at the start (a read error, a moment without memory), until it
+ * reads: settings_unsaved looks again, and a save merges then. Said once too. */
 void card_writable_check(void)
 {
-    static int said;
+    static int said, said_settings;
     if (said) return;
     FILE *f = fopen("/proc/mounts", "re");
     if (!f) return;
@@ -100,10 +154,39 @@ void card_writable_check(void)
     while (fscanf(f, "%127s %255s %31s %255s %*[^\n]", dev, mnt, type, opts) == 4)
         if (!strcmp(mnt, CARD_DIR)) ro = !strncmp(opts, "ro", 2) && (opts[2] == ',' || !opts[2]);
     fclose(f);
-    if (!ro) return;
+    if (!ro) {
+        if (!said_settings && settings_unsaved()) {
+            said_settings = 1;
+            fprintf(stderr, "settings: not read whole at the start: nothing saved for now\n");
+            ui_toast("Settings couldn't be read, so changes aren't saved for now. Check the card on a computer.", 8000);
+        }
+        return;
+    }
     said = 1;
     fprintf(stderr, "card: mounted read-only: nothing can be saved\n");
     ui_toast("The card can't be written, so nothing is saved. Check it on a computer.", 8000);
+}
+
+/* An update's copies of the kernel and its Wi-Fi modules go by way of
+ * NAME.part (net/update.c, copy_file): a power cut during one left the .part
+ * on the card for good (MBs: the kernel's), until another update copied the
+ * same name. Removed at a start with no install to finish (update_resume
+ * said so: nothing is copying), and only those names. */
+void update_parts_clean(void)
+{
+    if (!unlink(CARD_DIR "/uImage.prev.part")) fprintf(stderr, "update: uImage.prev.part, from a copy cut short, removed\n");
+    if (!unlink(CARD_DIR "/fathom/bin/fathom-player.prev.part"))
+        fprintf(stderr, "update: fathom-player.prev.part, from a copy cut short, removed\n");
+    DIR *d = opendir(CARD_DIR "/fathom/wifi/modules.prev");
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        size_t n = strlen(e->d_name);
+        if (n <= 5 || strcmp(e->d_name + n - 5, ".part")) continue;
+        char p[600];
+        snprintf(p, sizeof p, CARD_DIR "/fathom/wifi/modules.prev/%s", e->d_name);
+        if (!unlink(p)) fprintf(stderr, "update: modules.prev/%s, from a copy cut short, removed\n", e->d_name);
+    }
+    if (d) closedir(d);
 }
 
 void boot_markers(void)
@@ -117,6 +200,7 @@ void boot_markers(void)
         ui_toast("The new system didn't start, so the player kept the one before. Fathom itself is up to date.", 8000);
         unlink(p);
     }
+    player_fell_back();
 }
 
 /* Installed: the new kernel needs a restart, as power-off does it (init's
@@ -139,7 +223,7 @@ void update_poll(lv_timer_t *t)
     if (!updater_installed()) return;
     fprintf(stderr, "update: installed, restarting\n");
     g_powering_off = 1;                /* "Restarting" stays on the screen */
-    save_state();
+    save_state(1);
     screen_set(1);
     restart_now();
 }
@@ -168,7 +252,7 @@ void hook_uninstall_do(int what)
     }
     fprintf(stderr, "uninstall: restarting into HiBy's recovery\n");
     g_powering_off = 1;
-    save_state();
+    save_state(1);
     screen_set(1);
     ui_message_screen("Restarting", "HiBy's recovery puts its firmware back. Don't turn the player off.");
     restart_now();

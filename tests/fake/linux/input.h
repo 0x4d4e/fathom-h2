@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 /* Just enough of Linux's <linux/input.h> to build device/input.c on any host
- * (tests/test_input.c). The real codes; the ioctls are never made there. */
+ * (tests/test_input.c). The real codes; the ioctls are never made there
+ * (the test puts its own in input.c's ev_ioctl). */
 #ifndef FATHOM_FAKE_LINUX_INPUT_H
 #define FATHOM_FAKE_LINUX_INPUT_H
 
@@ -16,7 +17,11 @@ struct input_event {
     int32_t  value;
 };
 
+#define EV_SYN 0x00
 #define EV_KEY 0x01
+#define SYN_REPORT  0
+#define SYN_DROPPED 3
+#define KEY_MAX     0x2ff
 #define EV_REL 0x02
 #define EV_SW  0x05
 
@@ -39,6 +44,7 @@ struct input_event {
 #define KEY_PLAY         207
 
 #define EVIOCGNAME(len) (0x40004506ul | ((unsigned long)(len) << 16))
+#define EVIOCGKEY(len)  (0x40004518ul | ((unsigned long)(len) << 16))
 #define EVIOCGSW(len)   (0x4000451bul | ((unsigned long)(len) << 16))
 
 #endif

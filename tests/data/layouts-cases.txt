@@ -1,0 +1,2880 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+;
+; Layouts and what a reader must make of each. The player's reader
+; (app/ui/layout.c, by tests/test_layout.c) and the stand-alone checker's
+; (tools/themes/fathom_theme_check.py, by tools/themes/test_checker.py) are
+; both run on every one, and must say the same.
+;
+; A case starts with a line "=== name | ok", "=== name | refused | words" or
+; "=== name | warn | words" and is the lines up to the next case. The words
+; must be in what the reader says; "ok" also means nothing to warn of, and a
+; warning is with the Studio Mint theme. A name that ends in "@header" is a
+; header's layout (header.layout), in "@list" a list's (list.layout), in
+; "@home" Home's (home.layout), in "@albums", "@songs", "@settings", "@artists"
+; or "@stations" that file's; the others are Now Playing's. Lines before the first case are not
+; read.
+=== no-layout-format | refused | no [layout] format
+[text a]
+x = 1
+y = 1
+text = a
+=== written-for-a-newer-fathom | refused | line 2: written for a newer Fathom
+[layout]
+format = 2
+[whatever x]
+q = 1
+=== txt-not-a-kind-of-element-box-text-i | refused | line 3: [txt]: not a kind of element (box, text, image, cover, progress, icons, meter, dial)
+[layout]
+format = 1
+[txt a]
+x = 1
+=== an-element-needs-a-name-of-its-own | refused | an element needs a name of its own
+[layout]
+format = 1
+[text]
+x = 1
+=== box-a-there-is-an-element-named-a-al | refused | line 7: [box a]: there is an element named a already
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+[box a]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = bg
+=== titel-is-not-a-call | refused | line 6: {titel} is not a call
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {titel}
+=== a-opens-a-call | refused | a "{" opens a call
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {title
+=== text-a-a-text-has-no-colour-it-has-x | refused | line 7: [text a]: a text has no colour (it has: x, y, w, h,
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+colour = text
+=== text-a-color-teal-one-of-the-theme-s | refused | line 7: [text a] color = teal: one of the theme's colours
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+color = teal
+=== or-rrggbb | refused | or #RRGGBB
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+color = #12345
+=== text-a-x-400-a-whole-number-from-0-t | refused | line 4: [text a] x = 400: a whole number from 0 to 320
+[layout]
+format = 1
+[text a]
+x = 400
+y = 1
+text = a
+=== playng-is-not-a-state | refused | "playng" is not a state
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+when = playng
+=== dancing-is-not-a-state | refused | "dancing" is not a state
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+color.dancing = text
+=== a-state-can-change-color-bg-opacity | refused | a state can change color, bg, border_color, opacity, text, file, x, y, right and bottom, not font
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+font.playing = title
+=== one-of-the-theme-s-text-sizes-meta-b | refused | one of the theme's text sizes (meta, body, sub, title, head, value) or a size in px
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+font = huge
+=== text-a-where-it-is-across-the-screen | refused | line 3: [text a]: where it is across the screen (x, or right)
+[layout]
+format = 1
+[text a]
+y = 1
+text = a
+=== where-it-is-down-the-screen-y-or-bot | refused | where it is down the screen (y, or bottom)
+[layout]
+format = 1
+[text a]
+x = 1
+text = a
+=== text-a-what-it-says-text | refused | [text a]: what it says (text = ...)
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+=== a-wrapped-text-needs-its-height | refused | a wrapped text needs how tall it is (lines, or h in px)
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+wrap = yes
+=== a-scrolling-text-needs-its-width | refused | a scrolling text needs its width
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+overflow = scroll
+=== a-box-needs-its-size-w-and-h | refused | a box needs its size (w and h)
+[layout]
+format = 1
+[box a]
+x = 1
+y = 1
+w = 5
+=== a-box-needs-a-colour-bg-or-a-border | refused | a box needs a colour (bg) or a border
+[layout]
+format = 1
+[box a]
+x = 1
+y = 1
+w = 5
+h = 5
+=== its-picture-file-name-png | refused | its picture (file = name.png)
+[layout]
+format = 1
+[image a]
+x = 1
+y = 1
+=== a-file-inside-the-theme-s-folder | refused | a file inside the theme's folder
+[layout]
+format = 1
+[image a]
+x = 1
+y = 1
+file = ../a.png
+=== a-file-inside-the-theme-s-folder-2 | refused | a file inside the theme's folder
+[layout]
+format = 1
+[image a]
+x = 1
+y = 1
+file = /etc/a.png
+=== a-png-picture | refused | a PNG picture
+[layout]
+format = 1
+[image a]
+x = 1
+y = 1
+file = a.jpg
+=== an-image-has-no-w | refused | an image has no w
+[layout]
+format = 1
+[image a]
+x = 1
+y = 1
+file = a.png
+w = 20
+=== size-20-a-whole-number-from-34-to-24 | refused | size = 20: a whole number from 34 to 240
+[layout]
+format = 1
+[cover a]
+x = 1
+y = 1
+size = 20
+=== a-progress-bar-needs-its-size | refused | a progress bar needs its size
+[layout]
+format = 1
+[progress a]
+x = 1
+y = 1
+w = 100
+=== source-speed-position-battery-volume | refused | source = speed: position, battery, volume
+[layout]
+format = 1
+[progress a]
+x = 1
+y = 1
+w = 100
+h = 4
+source = speed
+=== between-the-names-of-two-other-texts | refused | between: the names of two other texts
+[layout]
+format = 1
+[text a]
+x = 1
+h = 22
+text = a
+between = b, c
+=== gives-way-to-the-name-of-another-tex | refused | gives_way_to: the name of another text
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+gives_way_to = a
+=== text-d-between-two-texts-that-have-a | refused | [text d] between: two texts that have a place of their own
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+[text b]
+x = 1
+y = 90
+text = b
+[text c]
+x = 1
+h = 20
+text = c
+between = a, b
+[text d]
+x = 1
+h = 20
+text = d
+between = a, c
+=== cover-b-a-layout-has-one-cover-cover | refused | line 6: [cover b]: a layout has one cover ([cover a] is it)
+[layout]
+format = 1
+[cover a]
+x = 1
+y = 1
+[cover b]
+x = 150
+y = 1
+=== screen-has-no-background-it-has-bg-i | refused | [screen] has no background (it has: bg, image, header, volume)
+[layout]
+format = 1
+[screen]
+background = bg
+=== expected-key-value-a-comment-starts | refused | expected key = value (a comment starts with ;)
+[layout]
+format = 1
+# a note
+=== before-any-section | refused | before any section
+x = 1
+=== six-text-sizes-of-its-own | ok
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+font = 20
+[text b]
+x = 1
+y = 30
+text = a
+font = 26
+[text c]
+x = 1
+y = 60
+text = a
+font = 32
+[text d]
+x = 1
+y = 100
+text = a
+font = 40
+[text e]
+x = 100
+y = 1
+text = a
+font = 48
+[text f]
+x = 100
+y = 60
+text = a
+font = 56
+=== more-than-6-text-sizes-of-its-own | refused | more than 6 text sizes of its own
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+font = 20
+[text b]
+x = 1
+y = 1
+text = a
+font = 21
+[text c]
+x = 1
+y = 1
+text = a
+font = 22
+[text d]
+x = 1
+y = 1
+text = a
+font = 23
+[text e]
+x = 1
+y = 1
+text = a
+font = 24
+[text f]
+x = 1
+y = 1
+text = a
+font = 25
+[text g]
+x = 1
+y = 1
+text = a
+font = 26
+=== nope-is-not-a-call | refused | {nope} is not a call
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {nope}
+color = nope
+[box b]
+x = 1
+=== fathoms-own-shape | ok
+[layout]
+format = 1
+[screen]
+bg = bg
+[cover art]
+x = 12
+y = 6
+[text title]
+x = 160
+y = 8
+w = 150
+h = 64
+wrap = yes
+text = {title}
+font = title
+[text artist]
+x = 160
+y = 74
+w = 150
+h = sub
+valign = bottom
+text = {artist}
+overflow = scroll
+[text next]
+x = 12
+y = 148
+w = 296
+text = {next}
+font = meta
+color = text_muted
+[text format]
+x = 160
+between = artist, next
+h = 22
+pad = 8
+valign = caps
+text = {format}
+font = meta
+color = chip_fg
+bg = chip_bg
+radius = pill
+[progress bar]
+x = 12
+y = 174
+w = 296
+h = 6
+[text state]
+right = 12
+y = 186
+text = {state}
+font = meta
+color = text_muted
+color.live = signal
+when = radio, !connecting
+[text output]
+x = 70
+y = 186
+w = 180
+align = center
+text = {output}
+font = meta
+color = info
+gives_way_to = state
+=== every-key-of-a-box | ok
+[layout]
+format = 1
+[box a]
+x = 10
+right = 10
+y = 4
+bottom = 4
+bg = surface
+bg.playing = #203040
+radius = theme
+border = 2
+border_color = text_muted
+opacity = 80
+opacity.!playing = 40
+when = active, !radio, !podcast, queue
+=== every-key-of-a-progress-bar | ok
+[layout]
+format = 1
+[progress a]
+x = 12
+y = 100
+w = 200
+h = 8
+source = battery
+style = segments
+segments = 10
+gap = 3
+marker = no
+marker_color = warning
+color = signal
+color.charging = info
+bg = surface
+radius = 4
+knob = art/knob.PNG
+=== pictures-and-states | ok
+[layout]
+format = 1
+[screen]
+bg = #000000
+image = back.png
+[image a]
+right = 0
+bottom = 0
+file = a.png
+file.paused = sub/b.png
+opacity.stopped = 30
+[cover c]
+right = 8
+bottom = 8
+size = 200
+radius = 0
+shadow = hard
+pause = no
+bg = surface
+color = text
+=== comments-quotes-and-a-brace | ok
+[layout]
+format = 1
+; a comment
+[text a]   ; another
+x = 1
+y = 2
+text = " {{{artist};{album}} "   ; a text's own ; needs no space before it
+color = text
+=== a-number-with-a-sign | ok
+[layout]
+format = 1
+[text a]
+x = +1
+y = 02
+text = a
+=== four-sizes-of-its-own | ok
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+font = 20
+[text b]
+x = 1
+y = 40
+text = b
+font = 21
+[text c]
+x = 1
+y = 80
+text = c
+font = 22
+[text d]
+x = 1
+y = 120
+text = d
+font = 23
+[text e]
+x = 1
+y = 160
+text = e
+font = 23
+=== a-small-text | warn | [text a] text is 12 px, under 15 px
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+font = 12
+=== a-faint-text | warn | [text a] text on what is behind it: 1.2 < 4.5
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+color = surface
+=== faint-in-a-state | warn | [text a] text while paused: 1.2 < 4.5
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+color.paused = surface
+=== faint-on-its-own-background | warn | [text a] text on what is behind it: 1.0 < 4.5
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+bg = text
+=== past-the-right-edge | warn | [box a] reaches outside the screen's 320 x 212
+[layout]
+format = 1
+[box a]
+x = 300
+y = 2
+w = 40
+h = 4
+bg = text
+=== past-the-foot | warn | [progress a] reaches outside the screen's 320 x 212
+[layout]
+format = 1
+[progress a]
+x = 0
+y = 210
+w = 40
+h = 4
+=== a-picture-behind-the-text-is-not-measured | ok
+[layout]
+format = 1
+[screen]
+image = back.png
+[text a]
+x = 1
+y = 1
+text = a
+color = surface
+=== a-comma-after-the-last-state | ok
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+when = playing,
+=== five-states | refused | [text a] when: at most 4 states
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+when = playing, !radio, !podcast, queue, next
+=== seven-state-lines | refused | line 13: [text a] color.eq: at most 6 lines like this for an element
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+color.playing = text
+color.paused = text
+color.radio = text
+color.live = text
+color.next = text
+color.queue = text
+color.eq = text
+=== a-section-with-more-on-its-line | refused | line 3: a section is written [kind name], alone on its line
+[layout]
+format = 1
+[text a] x = 1
+y = 1
+=== h-as-a-size-for-a-box | refused | [box a] h = sub: a whole number from 1 to 240
+[layout]
+format = 1
+[box a]
+x = 1
+y = 1
+w = 4
+h = sub
+bg = bg
+=== between-and-y | refused | [text c]: between places it; leave y and bottom out
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+[text b]
+x = 1
+y = 90
+text = b
+[text c]
+x = 1
+y = 40
+h = 20
+text = c
+between = a, b
+=== between-without-its-height | refused | [text c]: between needs its height (h, in px)
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+[text b]
+x = 1
+y = 90
+text = b
+[text c]
+x = 1
+text = c
+between = a, b
+=== between-one-name | refused | between = a: two texts' names, as: between = album, next
+[layout]
+format = 1
+[text c]
+x = 1
+h = 20
+text = c
+between = a
+=== scroll-and-wrap | refused | [text a]: a text scrolls or wraps, not both
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+w = 100
+h = 60
+text = a
+wrap = yes
+overflow = scroll
+=== wrap-with-h-as-a-size | refused | h as a text size is for one line
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+w = 100
+h = sub
+text = a
+wrap = yes
+=== a-picture-on-another-drive | refused | file = C:a.png: a file inside the theme's folder
+[layout]
+format = 1
+[image a]
+x = 1
+y = 1
+file = C:a.png
+=== a-call-s-name-too-long | refused | a "{" opens a call
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+=== an-empty-call | refused | a "{" opens a call
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {}
+=== yes-or-no | refused | [text a] wrap = true: yes or no
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = a
+wrap = true
+=== format-not-a-number | refused | line 2: [layout] format = one: a whole number from 1 to 9999
+[layout]
+format = one
+=== layout-with-another-key | refused | line 3: [layout] has no name (it has: format)
+[layout]
+format = 1
+name = mine
+=== a-key-with-no-value-sign | refused | line 4: expected key = value
+[layout]
+format = 1
+[text a]
+x 1
+=== state-on-a-key-of-another-kind | refused | [box a]: a box has no text
+[layout]
+format = 1
+[box a]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = bg
+text.playing = hello
+=== an-empty-file | refused | no [layout] format
+=== one-reason-for-a-text-refused | refused | line 6: {titel} is not a call
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {titel}
+=== one-reason-for-a-picture-refused | refused | line 6: [image a] file = a.gif: a PNG picture (.png)
+[layout]
+format = 1
+[image a]
+x = 1
+y = 1
+file = a.gif
+=== two-lines | ok
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+w = 150
+lines = 2
+text = {title}
+font = title
+=== lines-and-h | refused | [text a]: lines works out its height, from y down; leave h, bottom and between out
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+w = 150
+h = 60
+lines = 2
+text = {title}
+=== lines-from-the-bottom | refused | lines works out its height, from y down
+[layout]
+format = 1
+[text a]
+x = 1
+bottom = 1
+w = 150
+lines = 2
+text = {title}
+=== lines-without-a-width | refused | [text a]: a text of several lines needs its width (w)
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+lines = 3
+text = {title}
+=== one-line-said | refused | [text a] lines = 1: a whole number from 2 to 6
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+w = 100
+lines = 1
+text = {title}
+=== lines-and-scroll | refused | a text scrolls or wraps, not both
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+w = 100
+lines = 2
+overflow = scroll
+text = {title}
+=== fathoms-own @header | ok
+[layout]
+format = 1
+[screen]
+bg = none
+[text title]
+x = 12
+y = 0
+h = 28
+valign = middle
+text = {screen}
+font = head
+overflow = scroll
+ends_before = status
+[text battery]
+right = 12
+y = 0
+h = 28
+valign = middle
+text = {battery}
+font = meta
+color = battery
+[icons status]
+y = 4
+h = 20
+left_of = battery
+=== a-clock-and-a-battery-bar @header | ok
+[layout]
+format = 1
+[screen]
+bg = surface
+[text title]
+x = 8
+y = 4
+w = 150
+text = {screen}
+font = head
+[text time]
+x = 130
+y = 4
+w = 60
+align = center
+text = {clock}
+font = meta
+[icons status]
+right = 50
+y = 4
+gap = 4
+[progress charge]
+right = 8
+y = 9
+w = 34
+h = 10
+source = battery
+color.charging = info
+[image shine]
+x = 0
+y = 0
+file = shine.png
+when = playing
+=== the-cover-in-the-header @header | refused | line 3: [cover art]: the cover is Now Playing's
+[layout]
+format = 1
+[cover art]
+x = 1
+y = 1
+size = 34
+=== icons-on-now-playing | refused | line 3: [icons status]: the status icons are the header's
+[layout]
+format = 1
+[icons status]
+right = 8
+y = 4
+=== now-playing-on-the-whole-screen | ok
+[layout]
+format = 1
+[screen]
+bg = bg
+header = hide
+[text clock]
+x = 12
+y = 0
+h = 28
+valign = middle
+text = {clock}
+font = meta
+ends_before = status
+[text battery]
+right = 12
+y = 0
+h = 28
+valign = middle
+text = {battery}
+font = meta
+color = battery
+[icons status]
+y = 4
+left_of = battery
+[text title]
+x = 12
+y = 200
+w = 296
+text = {title}
+[box foot]
+x = 0
+y = 236
+w = 320
+h = 4
+bg = surface
+=== whole-screen-icons-before-its-screen-section | ok
+[layout]
+format = 1
+[icons status]
+right = 12
+y = 4
+[text time]
+x = 12
+y = 4
+text = {clock}
+text.low_battery = {battery}
+[screen]
+header = hide
+=== whole-screen-a-strip-for-the-battery | ok
+[layout]
+format = 1
+[screen]
+header = hide
+[image cell]
+right = 8
+y = 6
+file = cell.png
+frames = 5
+source = battery
+=== whole-screen-a-bar-for-the-battery | ok
+[layout]
+format = 1
+[screen]
+header = show
+header = hide
+[progress charge]
+right = 8
+y = 8
+w = 30
+h = 10
+source = battery
+=== whole-screen-header-shown | ok
+[layout]
+format = 1
+[screen]
+header = show
+[text a]
+x = 12
+y = 10
+text = {title}
+=== whole-screen-header-off | refused | line 4: [screen] header = off: show or hide
+[layout]
+format = 1
+[screen]
+header = off
+=== whole-screen-header-in-the-header @header | refused | line 4: [screen] header = hide: only Now Playing's layout hides the header
+[layout]
+format = 1
+[screen]
+header = hide
+=== whole-screen-header-in-a-list @list | refused | line 4: [screen] header = hide: only Now Playing's layout hides the header
+[layout]
+format = 1
+[screen]
+header = hide
+=== whole-screen-no-background-in-the-header @header | refused | line 4: [screen] has no background (it has: bg, image)
+[layout]
+format = 1
+[screen]
+background = bg
+=== whole-screen-icons-with-the-header-shown | refused | line 5: [icons status]: the status icons are the header's; on Now Playing they need [screen] header = hide
+[layout]
+format = 1
+[screen]
+header = show
+[icons status]
+right = 8
+y = 4
+=== whole-screen-two-rows-of-icons | refused | [icons b]: a header has one row of icons ([icons a] is it)
+[layout]
+format = 1
+[screen]
+header = hide
+[icons a]
+right = 8
+y = 4
+[icons b]
+x = 8
+y = 4
+=== whole-screen-y-and-bottom | refused | [box a]: y 120 and bottom 120 leave it no height (the area is 240 px high)
+[layout]
+format = 1
+[screen]
+header = hide
+[box a]
+x = 0
+y = 120
+bottom = 120
+w = 10
+bg = surface
+=== whole-screen-without-the-battery | warn | [screen] header = hide: nothing on Now Playing shows the battery ({battery}, or a bar or dial with source = battery)
+[layout]
+format = 1
+[screen]
+header = hide
+[text a]
+x = 12
+y = 10
+text = {title}
+=== whole-screen-a-box-outside | warn | [box low] reaches outside the screen's 320 x 240
+[layout]
+format = 1
+[screen]
+header = hide
+[text battery]
+right = 12
+y = 4
+text = {battery}
+[box low]
+x = 0
+y = 230
+w = 320
+h = 20
+bg = surface
+=== a-song-s-call-in-the-header @header | refused | {title} isn't known on this screen (the header)
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {title}
+=== the-screen-s-name-on-now-playing | refused | {screen} isn't known on this screen (Now Playing)
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {screen}
+=== a-song-s-state-in-the-header @header | refused | the state "radio" isn't known on this screen (the header)
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {screen}
+when = radio
+=== the-song-s-bar-in-the-header @header | refused | [progress a]: in the header a bar shows the battery (source = battery)
+[layout]
+format = 1
+[progress a]
+x = 1
+y = 1
+w = 30
+h = 4
+=== two-rows-of-icons @header | refused | [icons b]: a header has one row of icons ([icons a] is it)
+[layout]
+format = 1
+[icons a]
+right = 8
+y = 4
+[icons b]
+x = 8
+y = 4
+=== no-background-on-now-playing | refused | [screen] bg = none: one of the theme's colours
+[layout]
+format = 1
+[screen]
+bg = none
+=== ends-before-and-a-width @header | refused | [text a]: ends_before gives its width, from x; leave w and right out
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+w = 100
+text = {screen}
+ends_before = i
+[icons i]
+right = 8
+y = 4
+=== ends-before-nothing @header | refused | [text a] ends_before: the name of another text of this layout, or of its icons
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {screen}
+ends_before = i
+=== left-of-and-right @header | refused | [icons i]: left_of places it; leave x and right out
+[layout]
+format = 1
+[text b]
+right = 8
+y = 4
+text = {battery}
+[icons i]
+right = 60
+y = 4
+left_of = b
+=== left-of-a-box @header | refused | [icons i] left_of: the name of a text of this layout
+[layout]
+format = 1
+[box b]
+right = 8
+y = 4
+w = 4
+h = 4
+bg = text
+[icons i]
+y = 4
+left_of = b
+=== icons-with-a-width @header | refused | [icons i]: the icons' row has no w (it has: x, y, h, right, bottom, when, opacity, color, gap, left_of, space, hide, play_color)
+[layout]
+format = 1
+[icons i]
+right = 8
+y = 4
+w = 100
+=== a-header-s-foot @header | warn | [box a] reaches outside the screen's 320 x 28
+[layout]
+format = 1
+[box a]
+x = 0
+y = 20
+w = 320
+h = 12
+bg = surface
+=== three-rows-and-margins-of-their-own @list | ok
+[layout]
+format = 1
+[list]
+rows = 3
+margin = 10
+margin_left = 44
+=== a-margin-too-wide @list | refused | line 4: [list] margin_right = 81: a whole number from 0 to 80
+[layout]
+format = 1
+[list]
+margin_right = 81
+=== fathoms-own @list | ok
+[layout]
+format = 1
+[screen]
+bg = bg
+[list]
+rows = 5
+gap = 4
+margin = 6
+font = body
+value_font = value
+color = text
+value_color = text_muted
+icon_color = text_muted
+mark_color = signal
+selected_color = select_fg
+[selection]
+style = theme
+bg = select_bg
+radius = theme
+=== lines-stripes-and-a-picture @list | ok
+[layout]
+format = 1
+[screen]
+bg = #000000
+image = back.png
+[list]
+rows = 7
+gap = 0
+margin = 0
+font = 18
+value_font = 16
+[selection]
+style = bar
+image = sel.png
+[box stripe]
+x = 0
+y = 0
+w = 320
+h = 30
+bg = surface
+opacity = 40
+when = odd, !selected
+[box line]
+x = 0
+bottom = 0
+w = 320
+h = 1
+bg = surface
+bg.current = signal
+[image arrow]
+right = 6
+y = 9
+file = arrow.png
+file.selected = arrow-on.png
+when = !playing
+=== four-tall-rows @home | ok
+[layout]
+format = 1
+[list]
+rows = 4
+gap = 6
+margin = 8
+font = 26
+[selection]
+style = pill
+radius = 12
+=== a-text-in-a-list @list | refused | line 3: [text a]: a list's layout has boxes and pictures; its texts are Fathom's
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = hello
+=== a-bar-in-a-list @home | refused | [progress a]: a list's layout has boxes and pictures
+[layout]
+format = 1
+[progress a]
+x = 1
+y = 1
+w = 10
+h = 2
+=== list-on-now-playing | refused | line 3: [list]: not a kind of element
+[layout]
+format = 1
+[list]
+rows = 6
+=== two-rows @list | refused | line 4: [list] rows = 2: a whole number from 3 to 16
+[layout]
+format = 1
+[list]
+rows = 2
+=== seventeen-rows @list | refused | [list] rows = 17: a whole number from 3 to 16
+[layout]
+format = 1
+[list]
+rows = 17
+=== rows-too-low @list | refused | [list] rows = 16 and gap = 6 leave rows of 7 px: at least 9 (fewer rows, or a smaller gap or top)
+[layout]
+format = 1
+[list]
+rows = 16
+gap = 6
+=== a-key-the-list-has-not @list | refused | line 4: [list] has no height (it has: rows, gap, margin, margin_left, margin_right, top, bottom, detail, font, value_font, face, color, value_color, icon_color, mark_color, selected_color, cover, number, icons, mark, mark_image, mark_paused, mark_edge, mark_edge_w, text_right)
+[layout]
+format = 1
+[list]
+height = 30
+=== a-selection-s-style @list | refused | [selection] style = box: theme, pill, bar
+[layout]
+format = 1
+[selection]
+style = box
+=== a-key-the-selection-has-not @list | refused | [selection] has no color (it has: style, bg, radius, image, slice, line, edge, edge_w, edge_color)
+[layout]
+format = 1
+[selection]
+color = text
+=== a-row-s-state-on-now-playing | refused | the state "selected" isn't known on this screen (Now Playing)
+[layout]
+format = 1
+[box a]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+when = selected
+=== a-song-s-state-in-a-list @list | refused | the state "radio" isn't known on this screen (a list)
+[layout]
+format = 1
+[box a]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+when = radio
+=== nine-boxes-in-a-row @list | refused | line 51: more than 8 boxes and pictures in a row
+[layout]
+format = 1
+[box b0]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+[box b1]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+[box b2]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+[box b3]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+[box b4]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+[box b5]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+[box b6]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+[box b7]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+[box b8]
+x = 1
+y = 1
+w = 2
+h = 2
+bg = text
+=== small-names @list | warn | [list] font is 11 px, under 15 px
+[layout]
+format = 1
+[list]
+rows = 16
+gap = 0
+font = 11
+=== names-higher-than-their-rows @list | warn | [list] font is 30 px, in rows of 22 px
+[layout]
+format = 1
+[list]
+rows = 8
+font = 30
+=== faint-values @list | warn | [list] value_color on the list's background: 1.2 < 4.5
+[layout]
+format = 1
+[list]
+value_color = surface
+=== a-faint-playing-row @list | warn | [list] color.current on the list's background: 1.2 < 4.5
+[layout]
+format = 1
+[list]
+color.current = surface
+color.selected = surface
+=== a-faint-selection @list | warn | [list] selected_color on the selection: 2.1 < 7.0
+[layout]
+format = 1
+[list]
+selected_color = text
+[selection]
+bg = text_muted
+=== a-box-below-its-row @list | warn | [box a] reaches outside the row's 320 x 42
+[layout]
+format = 1
+[box a]
+x = 0
+y = 40
+w = 320
+h = 4
+bg = surface
+=== five-sizes-with-the-list-s @list | ok
+[layout]
+format = 1
+[list]
+font = 18
+value_font = 16
+=== room-above-the-first-row @list | ok
+[layout]
+format = 1
+[list]
+rows = 6
+gap = 3
+top = 5
+font = 19
+=== the-cell-is-smaller-with-room-above @home | warn | [box a] reaches outside the row's 320 x 50
+[layout]
+format = 1
+[list]
+rows = 4
+top = 12
+[box a]
+x = 0
+y = 0
+w = 320
+h = 52
+bg = surface
+=== too-much-room-above @list | refused | [list] top = 41: a whole number from 0 to 40
+[layout]
+format = 1
+[list]
+top = 41
+=== badges-and-the-sleep-timer | ok
+[layout]
+format = 1
+[text hires]
+x = 10
+y = 10
+text = Hi-Res
+font = meta
+color = signal
+when = hires
+[text lossless]
+x = 10
+y = 10
+text = Lossless
+font = meta
+color = text_muted
+when = lossless, !hires
+[text heart]
+right = 10
+y = 10
+text = ♥
+font = meta
+color = danger
+when = favourite
+[text sleep]
+x = 10
+y = 40
+text = {sleep}
+font = meta
+color = text_muted
+when = sleep
+[text out]
+x = 10
+y = 70
+text = Line out
+font = meta
+color = text
+when = line_out, !low_battery
+=== x-and-right-leave-no-width | refused | line 3: [box a]: x 300 and right 300 leave it no width (the area is 320 px wide)
+[layout]
+format = 1
+[box a]
+x = 300
+right = 300
+y = 10
+h = 10
+bg = text
+=== y-and-bottom-leave-no-height @header | refused | line 3: [box a]: y 20 and bottom 20 leave it no height (the area is 28 px high)
+[layout]
+format = 1
+[box a]
+x = 0
+w = 10
+y = 20
+bottom = 20
+bg = text
+=== a-number-with-a-space-in-it | refused | line 6: [box a] x =  5: a whole number from 0 to 320
+[layout]
+format = 1
+[box a]
+y = 1
+w = 2
+x = " 5"
+h = 2
+bg = text
+=== the-cover-changes-only-its-opacity | refused | line 7: [cover art] color.paused: a state can change the cover's opacity, border_color and place, not its color
+[layout]
+format = 1
+[cover art]
+x = 8
+y = 8
+size = 100
+color.paused = signal
+=== a-wrapped-text-needs-its-width | refused | line 3: [text a]: a wrapped text needs its width (w)
+[layout]
+format = 1
+[text a]
+x = 10
+y = 10
+h = 40
+wrap = yes
+text = {title}
+=== a-bar-track-in-a-state | ok
+[layout]
+format = 1
+[progress bar]
+x = 10
+y = 190
+w = 300
+h = 6
+bg.paused = text_muted
+opacity.paused = 60
+=== a-picture-name-too-long | refused | line 6: [image a] file: a picture's name of 95 characters at most
+[layout]
+format = 1
+[image a]
+x = 0
+y = 0
+file = pictures/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png
+=== at-most-four-bars | refused | line 23: [progress f]: at most 4 progress bars in a layout
+[layout]
+format = 1
+[progress a]
+x = 0
+y = 0
+w = 10
+h = 2
+[progress b]
+x = 0
+y = 4
+w = 10
+h = 2
+[progress c]
+x = 0
+y = 8
+w = 10
+h = 2
+[progress d]
+x = 0
+y = 12
+w = 10
+h = 2
+[progress f]
+x = 0
+y = 16
+w = 10
+h = 2
+[progress e]
+x = 0
+y = 20
+w = 10
+h = 2
+=== artist-and-album-below-a-title-of-one-or-two-lines | ok
+[layout]
+format = 1
+[text title]
+x = 156
+y = 8
+w = 156
+lines = 2
+text = {title}
+font = title
+[text artist]
+x = 156
+w = 156
+below = title, 4
+text = {artist}
+[text album]
+x = 156
+w = 156
+below = artist
+text = {album}
+font = meta
+color = text_muted
+[box rule]
+x = 156
+w = 40
+h = 2
+below = album, 6
+bg = signal
+=== below-a-text-after-it | refused | line 3: [text a] below: the name of a text, box or picture before it in this layout
+[layout]
+format = 1
+[text a]
+x = 1
+below = b
+text = {artist}
+[text b]
+x = 1
+y = 1
+text = {title}
+=== below-and-y-both | refused | line 7: [text b]: below places it; leave y, bottom and between out
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {title}
+[text b]
+x = 1
+y = 30
+below = a
+text = {artist}
+=== below-a-gap-too-big | refused | line 9: [text b] below = 41: a whole number from 0 to 40
+[layout]
+format = 1
+[text a]
+x = 1
+y = 1
+text = {title}
+[text b]
+x = 1
+below = a, 41
+text = {artist}
+=== a-lists-colours-in-a-rows-states @list | ok
+[layout]
+format = 1
+[list]
+rows = 7
+color.current = signal
+value_color.current = signal
+color.odd = text_muted
+mark_color.selected = select_fg
+=== a-lists-state-on-another-key @list | refused | line 4: [list] font.odd: a row's state can change color, value_color, icon_color and mark_color
+[layout]
+format = 1
+[list]
+font.odd = meta
+=== a-lists-state-not-for-rows @list | refused | line 4: the state "scrubbing" isn't known on this screen (a list)
+[layout]
+format = 1
+[list]
+color.scrubbing = signal
+=== an-albums-artist-under-its-title @list | ok
+[layout]
+format = 1
+[list]
+rows = 5
+detail = below
+=== detail-somewhere-else @list | refused | line 4: [list] detail = above: right or below
+[layout]
+format = 1
+[list]
+detail = above
+=== tinted-by-the-cover | ok
+[layout]
+format = 1
+[screen]
+bg = art_dim
+[cover art]
+x = 12
+y = 12
+size = 120
+[text title]
+x = 144
+y = 16
+w = 164
+text = {title}
+color = art_text
+bg = art
+pad = 6
+[progress bar]
+x = 12
+y = 180
+w = 296
+h = 6
+color = art
+bg = surface
+=== the-covers-colours-not-in-lists @list | refused | line 4: [list] color = art: the cover's colours are for Now Playing and the header
+[layout]
+format = 1
+[list]
+color = art
+=== a-time-in-the-themes-other-font | warn | [text time] face = extra: the theme has no [font] extra (its own font is used)
+[layout]
+format = 1
+[text time]
+x = 12
+y = 140
+text = {position}
+font = 48
+face = extra
+=== the-other-font-needs-a-size-in-px | refused | line 3: [text time]: face = extra needs its size in px (font = 40)
+[layout]
+format = 1
+[text time]
+x = 12
+y = 140
+text = {position}
+font = title
+face = extra
+=== tape-reels-turning-while-it-plays | ok
+[layout]
+format = 1
+[image reels]
+x = 100
+y = 60
+file = reels.png
+frames = 8
+fps = 6
+when = playing
+=== tape-packs-that-follow-the-song | ok
+[layout]
+format = 1
+[image pack]
+x = 100
+y = 60
+file = packs.png
+frames = 12
+columns = 4
+source = position
+[text title]
+x = 12
+y = 150
+w = 296
+text = {title}
+case = upper
+=== a-source-without-frames | refused | line 3: [image pack]: source is for a strip of frames (frames = 2 to 32)
+[layout]
+format = 1
+[image pack]
+x = 10
+y = 10
+file = packs.png
+source = position
+=== a-strip-by-fps-and-source | refused | line 3: [image pack]: a strip moves by fps or follows its source; both at once take steps (its rows, down)
+[layout]
+format = 1
+[image pack]
+x = 10
+y = 10
+file = packs.png
+frames = 4
+fps = 2
+source = battery
+=== a-case-it-has-not | refused | line 6: [text a] case = loud: normal, upper
+[layout]
+format = 1
+[text a]
+x = 10
+y = 10
+case = loud
+text = {title}
+=== fps-without-frames | refused | line 3: [image lamp]: fps is for a strip of frames (frames = 2 to 32)
+[layout]
+format = 1
+[image lamp]
+x = 10
+y = 10
+file = lamp.png
+fps = 2
+=== three-tiles-across @home | ok
+[layout]
+format = 1
+[list]
+tiles = 3
+rows = 3
+gap = 6
+margin = 8
+font = meta
+[selection]
+radius = 12
+[box frame]
+x = 0
+y = 0
+w = 97
+h = 64
+border = 1
+when = !selected
+=== two-tiles-rows-said-first @home | ok
+[layout]
+format = 1
+[list]
+rows = 2
+tiles = 2
+=== tiles-zero-is-rows @home | ok
+[layout]
+format = 1
+[list]
+tiles = 0
+rows = 5
+=== tiles-in-a-list @list | refused | line 4: [list] tiles: Home's alone (home.layout); the other lists are rows
+[layout]
+format = 1
+[list]
+tiles = 3
+=== one-tile-across @home | refused | line 4: [list] tiles = 1: 2 or 3 (tiles across), or 0 (rows)
+[layout]
+format = 1
+[list]
+tiles = 1
+=== five-rows-of-tiles @home | refused | line 4: [list] rows = 5 with tiles: a whole number from 2 to 4
+[layout]
+format = 1
+[list]
+rows = 5
+tiles = 2
+=== two-rows-without-tiles @home | refused | line 4: [list] rows = 2: a whole number from 3 to 16 (2 to 4 with tiles)
+[layout]
+format = 1
+[list]
+rows = 2
+=== rows-of-tiles-not-a-number @home | refused | line 5: [list] rows = many: a whole number from 3 to 16 (2 to 4 with tiles)
+[layout]
+format = 1
+[list]
+tiles = 3
+rows = many
+=== tiles-too-low @home | refused | [list] tiles = 3 and rows = 4 leave tiles of 94 x 31 px: at least 48 x 40
+[layout]
+format = 1
+[list]
+tiles = 3
+rows = 4
+gap = 12
+top = 40
+=== tiles-too-narrow @home | refused | [list] tiles = 3 and rows = 3 leave tiles of 45 x 58 px: at least 48 x 40
+[layout]
+format = 1
+[list]
+tiles = 3
+gap = 12
+margin_left = 80
+margin_right = 80
+=== a-key-home-has-not @home | refused | line 4: [list] has no height (it has: rows, gap, margin, margin_left, margin_right, top, bottom, detail, font, value_font, face, color, value_color, icon_color, mark_color, selected_color, cover, number, icons, mark, mark_image, mark_paused, mark_edge, mark_edge_w, text_right, tiles, tile_icon, tile_top, tile_pad, tile_wrap, tile_line_space)
+[layout]
+format = 1
+[list]
+height = 3
+=== a-box-outside-its-tile @home | warn | [box a] reaches outside the tile's 100 x 66
+[layout]
+format = 1
+[list]
+tiles = 3
+[box a]
+x = 0
+y = 0
+w = 120
+h = 10
+bg = surface
+=== no-room-for-a-tile-icon @home | warn | [list] font is 26 px: tiles 49 px high have no room for an icon over the name (it shows alone)
+[layout]
+format = 1
+[list]
+tiles = 3
+rows = 4
+font = 26
+=== a-name-taller-than-its-tiles @home | warn | [list] font is 60 px, in tiles 49 px high
+[layout]
+format = 1
+[list]
+tiles = 2
+rows = 4
+font = 60
+=== a-numbered-tracklist-with-big-covers @list | ok
+[layout]
+format = 1
+[list]
+rows = 4
+cover = 64
+number = yes
+=== the-largest-covers-in-three-rows @list | ok
+[layout]
+format = 1
+[list]
+rows = 3
+gap = 0
+cover = 72
+=== a-small-cover-in-rows-as-low @list | ok
+[layout]
+format = 1
+[list]
+rows = 9
+gap = 3
+cover = 20
+=== no-numbers-said-in-so-many-words @home | ok
+[layout]
+format = 1
+[list]
+number = no
+=== a-cover-too-small @list | refused | line 4: [list] cover = 19: a whole number from 20 to 72
+[layout]
+format = 1
+[list]
+cover = 19
+=== a-cover-too-large @list | refused | line 4: [list] cover = 73: a whole number from 20 to 72
+[layout]
+format = 1
+[list]
+cover = 73
+=== a-number-neither-yes-nor-no @list | refused | line 4: [list] number = 1: yes or no
+[layout]
+format = 1
+[list]
+number = 1
+=== covers-in-rows-too-low-for-them @list | warn | [list] cover = 40: rows of 17 px are too low for covers (22 px at least)
+[layout]
+format = 1
+[list]
+rows = 10
+cover = 40
+=== numbers-on-home @home | warn | [list] number: Home's rows are not numbered
+[layout]
+format = 1
+[list]
+number = yes
+=== covers-on-home @home | warn | [list] cover: Home's rows have no covers
+[layout]
+format = 1
+[list]
+rows = 4
+cover = 48
+=== albums-big-covers-numbered @albums | ok
+[layout]
+format = 1
+[list]
+rows = 3
+gap = 0
+cover = 72
+number = yes
+=== rows-of-text-alone @list | ok
+[layout]
+format = 1
+[list]
+rows = 7
+cover = no
+icons = no
+mark = no
+color.current = signal
+=== text-alone-on-home @home | ok
+[layout]
+format = 1
+[list]
+icons = no
+mark = no
+=== icons-neither-yes-nor-no @list | refused | [list] icons = some: yes or no
+[layout]
+format = 1
+[list]
+icons = some
+=== mark-neither-yes-nor-no @list | refused | [list] mark = dots: yes or no
+[layout]
+format = 1
+[list]
+mark = dots
+=== a-cover-of-none-is-no @list | refused | [list] cover = none: px from 20 to 72, or no
+[layout]
+format = 1
+[list]
+cover = none
+=== songs-numbered-no-covers @songs | ok
+[layout]
+format = 1
+[list]
+rows = 7
+number = yes
+=== settings-have-no-covers @settings | warn | [list] cover: Settings' rows have no covers
+[layout]
+format = 1
+[list]
+rows = 6
+cover = 30
+=== settings-are-not-numbered @settings | warn | [list] number: Settings' rows are not numbered
+[layout]
+format = 1
+[list]
+number = yes
+=== artists-have-no-covers @artists | warn | [list] cover: lists of artists have no covers
+[layout]
+format = 1
+[list]
+cover = 34
+=== artists-numbered @artists | ok
+[layout]
+format = 1
+[list]
+number = yes
+=== stations-pictures @stations | ok
+[layout]
+format = 1
+[list]
+rows = 4
+cover = 48
+=== stations-are-not-numbered @stations | warn | [list] number: Radio's and Podcasts' rows are not numbered
+[layout]
+format = 1
+[list]
+number = yes
+=== stations-covers-too-low @stations | warn | [list] cover = 40: rows of 9 px are too low for covers
+[layout]
+format = 1
+[list]
+rows = 16
+gap = 4
+cover = 40
+=== tiles-on-albums @albums | refused | [list] tiles: Home's alone (home.layout); the other lists are rows
+[layout]
+format = 1
+[list]
+tiles = 2
+=== a-bar-in-songs @songs | refused | [progress a]: a list's layout has boxes and pictures
+[layout]
+format = 1
+[progress a]
+x = 0
+y = 0
+w = 10
+h = 4
+=== a-state-of-rows-in-settings @settings | ok
+[layout]
+format = 1
+[list]
+color.selected = select_fg
+[box shade]
+x = 0
+y = 0
+w = 320
+h = 4
+bg = surface
+when = odd
+=== a-knob-turned-by-the-volume-no-popup | ok
+[layout]
+format = 1
+[screen]
+volume = layout
+[image knob]
+x = 250
+y = 170
+file = knob.png
+frames = 4
+source = volume
+[text volume]
+x = 260
+y = 190
+text = {volume}
+=== the-volume-as-a-bar | ok
+[layout]
+format = 1
+[screen]
+volume = layout
+[progress level]
+x = 10
+y = 200
+w = 100
+h = 4
+source = volume
+=== no-popup-and-nothing-shows-the-volume | warn | [screen] volume = layout: nothing on Now Playing shows the volume
+[layout]
+format = 1
+[screen]
+volume = layout
+[text t]
+x = 10
+y = 10
+text = {title}
+=== the-volume-popup-kept | ok
+[layout]
+format = 1
+[screen]
+volume = popup
+[text t]
+x = 10
+y = 10
+text = {title}
+=== volume-neither-popup-nor-layout | refused | [screen] volume = knob: popup or layout
+[layout]
+format = 1
+[screen]
+volume = knob
+=== no-volume-popup-in-the-header @header | refused | [screen] volume = layout: only Now Playing's layout shows the volume itself
+[layout]
+format = 1
+[screen]
+volume = layout
+=== the-volume-in-the-header @header | ok
+[layout]
+format = 1
+[text vol]
+right = 12
+y = 0
+h = 28
+valign = middle
+text = vol {volume}
+font = meta
+=== icons-without-what-plays @header | ok
+[layout]
+format = 1
+[icons status]
+right = 12
+y = 4
+hide = play
+=== icons-hide-several @header | ok
+[layout]
+format = 1
+[icons status]
+right = 12
+y = 4
+hide = shuffle, repeat, wifi, bluetooth, charging
+=== icons-hide-what-isnt-an-icon @header | refused | [icons status] hide = volume: play, shuffle, repeat, bluetooth, wifi, charging
+[layout]
+format = 1
+[icons status]
+right = 12
+y = 4
+hide = play, volume
+=== icons-hide-is-for-the-icons @header | refused | hide
+[layout]
+format = 1
+[text t]
+x = 1
+y = 1
+text = {screen}
+hide = play
+=== a-meter-of-segments-with-peaks | ok
+[layout]
+format = 1
+[meter spectrum]
+x = 20
+y = 100
+w = 68
+h = 39
+bars = 10
+segments = 10
+gap = 2
+color = signal
+bg = surface
+peak = yes
+peak_color = text
+=== a-solid-meter-of-four-bars | ok
+[layout]
+format = 1
+[meter m]
+right = 10
+y = 150
+w = 40
+h = 30
+bars = 4
+when = playing
+=== a-meter-needs-its-size | refused | [meter m]: a meter needs its size (w and h)
+[layout]
+format = 1
+[meter m]
+x = 10
+y = 10
+w = 40
+=== a-meter-too-narrow-for-its-bars | refused | [meter m]: 32 bars 2 px apart need 94 px across; it is 60
+[layout]
+format = 1
+[meter m]
+x = 10
+y = 10
+w = 60
+h = 30
+bars = 32
+=== a-meter-too-low-for-its-segments | refused | [meter m]: 20 segments need 39 px down; it is 30
+[layout]
+format = 1
+[meter m]
+x = 10
+y = 10
+w = 60
+h = 30
+segments = 20
+=== a-meter-of-one-bar | refused | bars = 1
+[layout]
+format = 1
+[meter m]
+x = 10
+y = 10
+w = 60
+h = 30
+bars = 1
+=== three-meters | refused | [meter c]: at most 2 meters in a layout
+[layout]
+format = 1
+[meter a]
+x = 10
+y = 10
+w = 60
+h = 30
+[meter b]
+x = 10
+y = 50
+w = 60
+h = 30
+[meter c]
+x = 10
+y = 90
+w = 60
+h = 30
+=== a-meter-in-the-header @header | refused | [meter m]: a meter is Now Playing's
+[layout]
+format = 1
+[meter m]
+x = 10
+y = 2
+w = 60
+h = 20
+=== a-meter-in-a-list @list | refused | [meter m]: a list's layout has boxes and pictures
+[layout]
+format = 1
+[meter m]
+x = 10
+y = 2
+w = 60
+h = 20
+=== a-volume-knobs-dot | ok
+[layout]
+format = 1
+[dial knob]
+x = 258
+y = 150
+size = 48
+source = volume
+dot = 4
+color = signal
+=== a-tonearm-needle | ok
+[layout]
+format = 1
+[dial arm]
+right = 10
+y = 20
+size = 120
+source = position
+from = 200
+to = 235
+hand = needle
+dot = 3
+inner = 10
+color.paused = text_muted
+=== a-battery-gauge-in-the-header @header | ok
+[layout]
+format = 1
+[dial gauge]
+right = 8
+y = 2
+size = 24
+source = battery
+from = -90
+to = 90
+hand = needle
+dot = 2
+=== a-dial-of-the-songs-place-in-the-header @header | refused | [dial d]: in the header a dial shows the battery or the volume
+[layout]
+format = 1
+[dial d]
+right = 8
+y = 2
+size = 24
+=== a-dial-needs-its-size | refused | [dial d]: a dial needs its size (size)
+[layout]
+format = 1
+[dial d]
+x = 10
+y = 10
+=== a-dial-of-no-travel | refused | [dial d]: from and to are the same angle
+[layout]
+format = 1
+[dial d]
+x = 10
+y = 10
+size = 40
+from = 30
+to = 30
+=== a-dial-of-two-turns | refused | [dial d]: from -360 to 360 is more than a turn
+[layout]
+format = 1
+[dial d]
+x = 10
+y = 10
+size = 40
+from = -360
+to = 360
+=== a-dot-too-big-for-its-dial | refused | [dial d]: a dot of 24 px in a dial of 40
+[layout]
+format = 1
+[dial d]
+x = 10
+y = 10
+size = 40
+dot = 24
+=== a-hand-of-neither-kind | refused | [dial d] hand = arrow: dot, needle
+[layout]
+format = 1
+[dial d]
+x = 10
+y = 10
+size = 40
+hand = arrow
+=== a-dial-in-a-list @list | refused | [dial d]: a list's layout has boxes and pictures
+[layout]
+format = 1
+[dial d]
+x = 10
+y = 10
+size = 40
+=== a-round-cover-that-spins | ok
+[layout]
+format = 1
+[cover art]
+x = 20
+y = 20
+size = 120
+radius = pill
+spin = 10
+=== a-square-cover-that-spins | ok
+[layout]
+format = 1
+[cover art]
+x = 20
+y = 20
+size = 120
+spin = 33
+=== a-cover-spinning-too-fast | refused | [cover art] spin = 78: a whole number from 1 to 60
+[layout]
+format = 1
+[cover art]
+x = 20
+y = 20
+size = 120
+spin = 78
+=== spin-is-the-covers | refused | spin
+[layout]
+format = 1
+[image i]
+x = 1
+y = 1
+file = a.png
+spin = 10
+=== a-bar-in-characters | ok
+[layout]
+format = 1
+[progress bar]
+x = 8
+y = 160
+w = 240
+style = text
+chars = #.
+font = 20
+color = signal
+bg = text_muted
+=== a-bar-in-characters-of-its-own | ok
+[layout]
+format = 1
+[progress bar]
+x = 8
+y = 160
+w = 240
+style = text
+chars = =-
+=== a-bar-in-characters-needs-its-width | refused | a bar in characters needs its width (w)
+[layout]
+format = 1
+[progress bar]
+x = 8
+y = 160
+style = text
+=== chars-are-two | refused | chars = ###: two characters, the part done and the rest, as #.
+[layout]
+format = 1
+[progress bar]
+x = 8
+y = 160
+w = 240
+style = text
+chars = ###
+=== chars-on-a-plain-bar | refused | chars, font and face are for a bar in characters (style = text)
+[layout]
+format = 1
+[progress bar]
+x = 8
+y = 160
+w = 240
+h = 4
+chars = #.
+=== a-font-on-a-plain-bar | refused | chars, font and face are for a bar in characters (style = text)
+[layout]
+format = 1
+[progress bar]
+x = 8
+y = 160
+w = 240
+h = 4
+font = 20
+=== a-bar-in-small-characters @header | warn | [progress bar] text is 12 px, under 15 px
+[layout]
+format = 1
+[progress bar]
+x = 8
+y = 8
+w = 100
+style = text
+font = 12
+source = battery
+=== a-footer-of-what-plays @footer | ok
+[layout]
+format = 1
+[screen]
+height = 40
+bg = surface
+[text song]
+x = 8
+y = 0
+w = 260
+text = > {title} - {artist}
+font = 20
+[text time]
+right = 8
+y = 0
+text = {position}
+font = 20
+[progress bar]
+x = 8
+y = 20
+w = 304
+style = text
+font = 20
+when = active
+=== a-footer-over-the-list @footer | ok
+[layout]
+format = 1
+[screen]
+bg = none
+height = 24
+[text state]
+x = 8
+y = 2
+text = {state}
+color.paused = warning
+=== a-footer-has-no-cover @footer | refused | [cover art]: the cover is Now Playing's
+[layout]
+format = 1
+[cover art]
+x = 0
+y = 0
+=== a-footer-has-no-icons @footer | refused | [icons status]: the status icons are the header's
+[layout]
+format = 1
+[icons status]
+x = 0
+y = 0
+=== a-footer-has-no-meter @footer | refused | [meter m]: a meter is Now Playing's
+[layout]
+format = 1
+[meter m]
+x = 0
+y = 0
+w = 40
+h = 20
+=== a-footer-of-twelve-to-eighty @footer | refused | [screen] height = 90: a whole number from 12 to 80
+[layout]
+format = 1
+[screen]
+height = 90
+=== only-a-footer-has-a-height | refused | [screen] has no height (it has: bg, image, header, volume)
+[layout]
+format = 1
+[screen]
+height = 40
+=== a-footer-has-no-screen-name @footer | refused | {screen} isn't known on this screen (the footer)
+[layout]
+format = 1
+[text t]
+x = 0
+y = 0
+text = {screen}
+=== a-footer-reaching-outside @footer | warn | [text t] reaches outside the screen's 320 x 24
+[layout]
+format = 1
+[screen]
+height = 24
+[text t]
+x = 0
+y = 10
+h = 20
+text = {title}
+=== rows-leaving-room-at-the-foot @list | ok
+[layout]
+format = 1
+[list]
+rows = 8
+bottom = 40
+=== a-bottom-of-eighty-at-most @list | refused | [list] bottom = 81: a whole number from 0 to 80
+[layout]
+format = 1
+[list]
+bottom = 81
+=== a-key-a-meter-has-not | refused | [meter m]: a meter has no text
+[layout]
+format = 1
+[meter m]
+x = 0
+y = 0
+w = 40
+h = 20
+text = hi
+=== a-key-a-dial-has-not | refused | [dial d]: a dial has no font
+[layout]
+format = 1
+[dial d]
+x = 0
+y = 0
+size = 40
+font = 20
+=== a-dial-shows-the-volume | ok
+[layout]
+format = 1
+[screen]
+volume = layout
+[dial knob]
+x = 10
+y = 10
+size = 40
+source = volume
+=== a-dial-shows-the-battery | ok
+[layout]
+format = 1
+[screen]
+header = hide
+[dial gauge]
+x = 10
+y = 10
+size = 40
+source = battery
+=== the-icons-in-their-own-colours @header | ok
+[layout]
+format = 1
+[icons status]
+right = 8
+y = 4
+color = text_muted
+play_color = #E0B050
+color.charging = battery
+=== a-play-colour-is-the-icons-own | refused | [text t]: a text has no play_color
+[layout]
+format = 1
+[text t]
+x = 0
+y = 0
+text = hi
+play_color = mode
+=== a-scrollbar-of-its-own @list | ok
+[layout]
+format = 1
+[scrollbar]
+color = signal
+opacity = 100
+w = 4
+right = 3
+radius = pill
+=== no-scrollbar @albums | ok
+[layout]
+format = 1
+[scrollbar]
+show = no
+=== a-scrollbar-too-wide @list | refused | [scrollbar] w = 13: a whole number from 1 to 12
+[layout]
+format = 1
+[scrollbar]
+w = 13
+=== a-scrollbar-has-no-bg @list | refused | [scrollbar] has no bg (it has: color, opacity, w, right, radius, show)
+[layout]
+format = 1
+[scrollbar]
+bg = text
+=== a-scrollbar-is-a-lists | refused | [scrollbar]: not a kind of element
+[layout]
+format = 1
+[scrollbar]
+w = 3
+=== letters-spaced-out | ok
+[layout]
+format = 1
+[text label]
+x = 20
+y = 180
+text = RANDOM
+font = meta
+letter_space = 3
+[text about]
+x = 20
+y = 40
+w = 280
+text = {title}
+wrap = yes
+lines = 3
+line_space = -2
+=== letters-too-close | refused | [text t] letter_space = -5: a whole number from -4 to 20
+[layout]
+format = 1
+[text t]
+x = 0
+y = 0
+text = hi
+letter_space = -5
+=== rows-in-the-extra-font @list | warn | [list] face = extra: the theme has no [font] extra
+[layout]
+format = 1
+[list]
+face = extra
+font = 20
+=== rows-in-the-extra-font-need-px @list | refused | line 4: [list] face = extra needs font or value_font in px
+[layout]
+format = 1
+[list]
+face = extra
+font = body
+=== borders-on-everything | ok
+[layout]
+format = 1
+[cover art]
+x = 92
+y = 10
+size = 136
+border = 2
+border_color = text_muted
+border_color.playing = signal
+[text t]
+x = 20
+y = 160
+text = {title}
+border = 1
+radius = 4
+pad = 6
+[progress p]
+x = 20
+y = 190
+w = 280
+h = 6
+border = 1
+=== a-picture-with-round-corners | ok
+[layout]
+format = 1
+[image i]
+x = 0
+y = 0
+file = a.png
+radius = 8
+border = 1
+border_color.paused = text_muted
+=== a-long-soft-shadow | ok
+[layout]
+format = 1
+[cover art]
+x = 92
+y = 10
+shadow = hard
+shadow_color = surface
+shadow_offset = 8
+=== a-shadow-too-far | refused | [cover art] shadow_offset = 17: a whole number from 1 to 16
+[layout]
+format = 1
+[cover art]
+x = 92
+y = 10
+shadow_offset = 17
+=== a-place-in-a-state | ok
+[layout]
+format = 1
+[text a]
+x = 10
+y = 20
+w = 100
+text = {title}
+x.playing = 30
+y.paused = 40
+[box b]
+right = 10
+bottom = 10
+w = 20
+h = 20
+bg = surface
+right.playing = 0
+bottom.!playing = 30
+[cover art]
+x = 160
+y = 20
+size = 136
+x.paused = 170
+=== a-place-in-a-state-needs-its-own | refused | line 3: [text a]: x.playing moves it from its own x: give it x
+[layout]
+format = 1
+[text a]
+right = 10
+y = 20
+w = 100
+text = {title}
+x.playing = 30
+=== a-place-in-a-state-on-the-screen | refused | x.playing = 400: a whole number from 0 to 320
+[layout]
+format = 1
+[text a]
+x = 10
+y = 20
+w = 100
+text = {title}
+x.playing = 400
+=== a-place-in-a-row-state@list | ok
+[layout]
+format = 1
+[list]
+rows = 5
+[box mark]
+x = 0
+y = 0
+w = 4
+h = 20
+bg = signal
+x.selected = 8
+=== selection-outline-and-edges@list | ok
+[layout]
+format = 1
+[list]
+rows = 5
+selected_color = text
+mark_edge = left
+mark_edge_w = 4
+[selection]
+style = outline
+line = 2
+bg = signal
+edge = right
+edge_w = 3
+edge_color = signal
+=== selection-underline@list | ok
+[layout]
+format = 1
+[list]
+rows = 5
+selected_color = text
+[selection]
+style = underline
+bg = signal
+=== selection-style-unknown@list | refused | [selection] style = frame: theme, pill, bar, outline, underline
+[layout]
+format = 1
+[list]
+rows = 5
+[selection]
+style = frame
+=== selection-edge-a-side@list | refused | [selection] edge = top: left, right or none
+[layout]
+format = 1
+[list]
+rows = 5
+[selection]
+edge = top
+=== mark-edge-width@list | refused | [list] mark_edge_w = 9: a whole number from 1 to 8
+[layout]
+format = 1
+[list]
+rows = 5
+mark_edge = right
+mark_edge_w = 9
+=== outline-text-on-the-background@list | warn | [list] selected_color on the list's background (the selection is a line)
+[layout]
+format = 1
+[list]
+rows = 5
+[selection]
+style = outline
+=== selection-slice-limit@list | refused | [selection] slice = 41: a whole number from 0 to 40
+[layout]
+format = 1
+[list]
+rows = 5
+[selection]
+slice = 41
+=== a-pause-sign-of-its-own | ok
+[layout]
+format = 1
+[cover art]
+x = 12
+y = 6
+pause_image = paused.png
+=== pause-bars-in-a-colour | ok
+[layout]
+format = 1
+[cover art]
+x = 12
+y = 6
+pause_color = signal
+=== a-pause-colour-is-the-covers | refused | [text t]: a text has no pause_color
+[layout]
+format = 1
+[text t]
+x = 1
+y = 1
+text = {title}
+pause_color = signal
+=== a-meter-with-round-tops | ok
+[layout]
+format = 1
+[meter m]
+x = 20
+y = 100
+w = 100
+h = 40
+radius = 3
+=== a-strip-that-turns-and-follows | ok
+[layout]
+format = 1
+[image reels]
+x = 20
+y = 20
+file = reels.png
+frames = 6
+fps = 8
+source = position
+steps = 10
+when = active
+=== steps-need-fps-and-source | refused | line 3: [image reels]: steps is for a strip that turns and follows a value at once: frames, fps and source with it
+[layout]
+format = 1
+[image reels]
+x = 20
+y = 20
+file = reels.png
+frames = 6
+fps = 8
+steps = 10
+=== steps-and-columns | refused | line 3: [image reels]: a strip with steps has its frames across and its steps down: leave columns out
+[layout]
+format = 1
+[image reels]
+x = 20
+y = 20
+file = reels.png
+frames = 6
+fps = 8
+source = position
+steps = 10
+columns = 3
+=== room-kept-at-a-rows-right@list | ok
+[layout]
+format = 1
+[list]
+rows = 5
+text_right = 30
+=== tile-icons-no-larger@home | ok
+[layout]
+format = 1
+[list]
+tiles = 2
+rows = 2
+tile_icon = 36
+tile_top = 12
+tile_pad = 14
+tile_wrap = yes
+tile_line_space = -4
+=== tile-icon-is-homes@list | refused | [list] tile_icon: Home's tiles alone (home.layout, with tiles)
+[layout]
+format = 1
+[list]
+rows = 5
+tile_icon = 36
+=== tile-icon-limits@home | refused | [list] tile_icon = 80: a whole number from 16 to 72
+[layout]
+format = 1
+[list]
+tiles = 2
+rows = 2
+tile_icon = 80
+=== tile-line-space-limits@home | refused | [list] tile_line_space = -9: a whole number from -8 to 12
+[layout]
+format = 1
+[list]
+tiles = 2
+rows = 2
+tile_line_space = -9

@@ -14,6 +14,7 @@
 #include <zlib.h>
 
 #include "stb/stb_image.h"
+#include "library/stb_cap.h"
 
 #ifdef FATHOM_HAVE_LIBJPEG
 #include <setjmp.h>
@@ -36,7 +37,12 @@ static int whole_mem(const unsigned char *enc, long len, const art_limits_t *lim
         int want = alpha ? 4 : 3;
         long long bytes = (long long)*w * *h * (ch > want ? ch : want) * (stbi_is_16_bit_from_memory(enc, (int)len) ? 2 : 1);
         if (bytes > lim->max_pixels * 3) return -1;
+        /* (and no more than twice that at once, whatever the file packs: stb_cap.h;
+         * twice: an interlaced picture's data is a little more than its rows'
+         * bytes, and stb's buffer for it grows by doubling) */
+        STB_CAP_BEGIN(2 * bytes + (long long)*h * 8 + 65536);
         *rgb = stbi_load_from_memory(enc, (int)len, w, h, &ch, want);
+        STB_CAP_END();
         r = *rgb ? 0 : -1;
         if (*rgb && alpha) {                               /* RGBA to RGB where it is (each pixel read before it's written over) */
             unsigned char *p = *rgb;

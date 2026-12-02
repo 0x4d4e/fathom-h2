@@ -12,35 +12,25 @@
 #include "core/clock.h"
 #include "core/thread.h"
 #include "net/json.h"
+#include "net/neturl.h"
 
 #define ANSWER_MAX (96 * 1024)     /* LRCLIB's answer for a song: its lyrics three times over, about 12 KB */
 #define NONE_DAYS 7                /* "looked for and not found" is said for this long */
 
 /* ---------- asking ---------- */
 
-static size_t url_put(char *out, size_t o, size_t cap, const char *s)
-{
-    for (const unsigned char *c = (const unsigned char *)s; *c && o + 4 < cap; c++) {
-        if (isalnum(*c) || *c == '-' || *c == '.' || *c == '_') out[o++] = (char)*c;
-        else if (*c == ' ') out[o++] = '+';
-        else o += (size_t)snprintf(out + o, cap - o, "%%%02X", *c);
-    }
-    out[o < cap ? o : cap - 1] = '\0';
-    return o;
-}
-
 void lf_url(const lf_song_t *s, int with_album, char *out, size_t cap)
 {
     size_t o = (size_t)snprintf(out, cap, "https://lrclib.net/api/get?artist_name=");
     if (o >= cap) return;
-    o = url_put(out, o, cap, s->artist);
+    o = net_url_put(out, o, cap, s->artist, 1);
     o += (size_t)snprintf(out + o, cap - o, "&track_name=");
     if (o >= cap) return;
-    o = url_put(out, o, cap, s->title);
+    o = net_url_put(out, o, cap, s->title, 1);
     if (with_album && s->album[0]) {
         o += (size_t)snprintf(out + o, cap - o, "&album_name=");
         if (o >= cap) return;
-        o = url_put(out, o, cap, s->album);
+        o = net_url_put(out, o, cap, s->album, 1);
     }
     if (s->duration_s > 0 && o < cap) snprintf(out + o, cap - o, "&duration=%d", s->duration_s);
 }

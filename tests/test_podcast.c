@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "net/neturl.h"
 #include "net/podcast.h"
 #include "test_util.h"
 
@@ -25,6 +26,16 @@ static void dates(void)
     CHECKF(pod_parse_date("Tue, 19 Nov 2026 00:00:00 -0500") == 1795064400LL, "offset");
     CHECKF(pod_parse_date("Mon, 18 Nov 2026 21:00:00 PST") == 1795064400LL, "PST");
     CHECKF(pod_parse_date("2026-11-19T05:00:00Z") == 1795064400LL, "ISO 8601");
+    /* ISO 8601 with its zone: the same moment, however written */
+    CHECKF(pod_parse_date("2026-11-18T21:00:00-08:00") == 1795064400LL, "ISO -08:00: %lld",
+           (long long)pod_parse_date("2026-11-18T21:00:00-08:00"));
+    CHECKF(pod_parse_date("2026-11-19T10:30:00+0530") == 1795064400LL, "ISO +0530");
+    CHECKF(pod_parse_date("2026-11-19T07:00:00+02") == 1795064400LL, "ISO +02");
+    CHECKF(pod_parse_date("2026-11-19T05:00:00.250Z") == 1795064400LL, "ISO fraction, Z");
+    CHECKF(pod_parse_date("2026-11-19T00:00:00.5-05:00") == 1795064400LL, "ISO fraction, offset");
+    CHECKF(pod_parse_date("2026-11-19T05:00:00") == 1795064400LL, "ISO, no zone: UTC");
+    CHECKF(pod_parse_date("2026-11-19") == 1795046400LL, "ISO, a day");
+    CHECKF(pod_parse_date("2026-11-19T05:00:00-08:00") - pod_parse_date("2026-11-19T05:00:00Z") == 28800, "ISO vs Z");
     CHECKF(pod_parse_date("Tue, 19 Nov 26 05:00:00 +0000") == 1795064400LL, "two-digit year");
     CHECKF(pod_parse_date("") == 0 && pod_parse_date("soon") == 0 && pod_parse_date(NULL) == 0, "not a date");
     /* nonsense lengths: 0, never negative or past 32-bit milliseconds (UBSan: overflow) */
@@ -554,8 +565,102 @@ static void embedded_chapters(void)
     rmdir(tmpl);
 }
 
+/* Addresses from answers with a line break, a control character or a space
+ * in them (net/neturl.h): never a second line in the card's files */
+static void control_characters(void)
+{
+    CHECK(net_url_ok("https://a.example/feed", 64, 0) && net_url_ok("http://a.example", 64, 0));
+    CHECK(!net_url_ok("https://a.example/feed\nhttps://b.example/other", 64, 0));
+    CHECK(!net_url_ok("https://a.example/f\teed", 64, 0) && !net_url_ok("https://a.example/f\x7f", 64, 0));
+    CHECK(!net_url_ok("https://a.example/a b", 64, 0) && !net_url_ok("https://a.example/a|b", 64, 0));
+    CHECK(!net_url_ok("https://", 64, 0) && !net_url_ok("https:///x", 64, 0) && !net_url_ok("ftp://a.example/", 64, 0));
+    CHECK(!net_url_ok("https://a.example/feed", 22, 0) && net_url_ok("https://a.example/feed", 23, 0));
+    CHECK(!net_url_ok(NULL, 64, 0) && !net_url_ok("", 64, 0));
+    CHECK(net_url_ok("https://img.example/a.png", 64, NET_URL_PUBLIC) &&
+          !net_url_ok("http://192.168.1.1/a.png", 64, NET_URL_PUBLIC) && !net_url_ok("http://nas.local/a.png", 64, NET_URL_PUBLIC));
+    CHECK(net_name_ok("fathom-h2-0.30.0.zip") && !net_name_ok("a\n.zip") && !net_name_ok("a/b") && !net_name_ok("..") &&
+          !net_name_ok("a:b") && !net_name_ok("") && !net_name_ok(NULL) && !net_name_ok("a b"));
+    char line[16];
+    net_one_line(line, sizeof line, "A\nB\tC\rD\x01" "E");
+    CHECK_STR(line, "A B C D E");
+    net_one_line(line, 6, "abcd\xc3\xa9");                   /* (cut: not half an é) */
+    CHECK_STR(line, "abcd");
+
+    /* the case found: a search result's feed with a line break subscribed to two shows */
+    const char *found = "{\"results\":[{\"collectionName\":\"Two\",\"feedUrl\":\"https://a.example/feed\\nhttps://b.example/other\"},"
+                        "{\"collectionName\":\"Spaced\",\"feedUrl\":\"https://a.example/My Feed.xml\","
+                        "\"artworkUrl600\":\"http://192.168.1.1/reboot.png\",\"artworkUrl100\":\"https://img.example/a.png\"},"
+                        "{\"collectionName\":\"Local\",\"feedUrl\":\"https://c.example/feed\","
+                        "\"artworkUrl600\":\"http://10.0.0.1/x.jpg\"}]}";
+    pod_show_t s[4];
+    int n = pod_parse_search(found, strlen(found), s, 4);
+    CHECKF(n == 2, "found %d", n);
+    if (n == 2) {
+        CHECK_STR(s[0].url, "https://a.example/My%20Feed.xml");
+        CHECK_STR(s[0].image, "https://img.example/a.png");   /* (the 600 px one on the home network: the 100 px one) */
+        CHECK_STR(s[1].image, "");
+    }
+    /* feeds: an enclosure or image with a control character is no address */
+    const char *xml = "<rss><channel><title>T</title><itunes:image href=\"https://img.example/a&#1;b.png\"/>"
+                      "<item><title>A</title><enclosure url=\"https://cdn.example/a&#27;.mp3\" type=\"audio/mpeg\"/></item>"
+                      "<item><title>B</title><enclosure url=\"https://cdn.example/b b.mp3\" type=\"audio/mpeg\"/></item>"
+                      "</channel></rss>";
+    pod_show_t show;
+    memset(&show, 0, sizeof show);
+    pod_episode_t e[4];
+    n = pod_parse_feed(xml, strlen(xml), &show, e, 4);
+    CHECKF(n == 1 && !strcmp(e[0].url, "https://cdn.example/b%20b.mp3"), "episodes %d", n);
+    CHECK_STR(show.image, "");
+    /* OPML: the same */
+    const char *opml = "<opml><body><outline text=\"X\" xmlUrl=\"https://a.example/x&#1;https://b.example/y\"/>"
+                       "<outline text=\"Y\" xmlUrl=\"https://a.example/y\"/></body></opml>";
+    n = pod_parse_opml(opml, strlen(opml), s, 4);
+    CHECKF(n == 1 && !strcmp(s[0].url, "https://a.example/y"), "outlines %d", n);
+    /* and shows.txt never gets one, whoever asks */
+    char tmpl[512], dir[600], path[700];
+    t_mkdtemp(tmpl, sizeof tmpl, "podcast-cc");
+    snprintf(dir, sizeof dir, "%s/podcasts", tmpl);
+    pod_show_t bad = {0}, got[4];
+    snprintf(bad.title, sizeof bad.title, "Bad");
+    snprintf(bad.url, sizeof bad.url, "https://a.example/feed\nhttps://b.example/other");
+    CHECK(pod_shows_add(dir, &bad) == -1);
+    CHECK(pod_shows_load(dir, got, 4) == 0);
+    snprintf(path, sizeof path, "%s/shows.txt", dir);
+    remove(path);
+    rmdir(dir);
+    rmdir(tmpl);
+}
+
+/* A feed's cover and chapters on a home network's host: dropped for a feed
+ * out on the internet, kept for one at home; the audio left alone */
+static void lan_addresses(void)
+{
+    pod_show_t s;
+    pod_episode_t e[2];
+    memset(&s, 0, sizeof s);
+    memset(e, 0, sizeof e);
+    snprintf(s.image, sizeof s.image, "http://192.168.1.1/reboot.png");
+    snprintf(e[0].chapters, sizeof e[0].chapters, "http://router.lan/ch.json");
+    snprintf(e[0].url, sizeof e[0].url, "http://nas.local/ep1.mp3");
+    snprintf(e[1].chapters, sizeof e[1].chapters, "https://cdn.example/ch.json");
+    pod_feed_reach("https://feeds.example/show.xml", &s, e, 2);
+    CHECK(!s.image[0] && !e[0].chapters[0] && !strcmp(e[0].url, "http://nas.local/ep1.mp3"));
+    CHECK(!strcmp(e[1].chapters, "https://cdn.example/ch.json"));
+    snprintf(s.image, sizeof s.image, "http://192.168.1.1/cover.png");
+    snprintf(e[0].chapters, sizeof e[0].chapters, "http://nas.local/ch.json");
+    pod_feed_reach("http://nas.local:13378/feed/x", &s, e, 2);          /* (a podcast served from one's own NAS) */
+    CHECK(s.image[0] && e[0].chapters[0]);
+    pod_feed_reach("https://home.duckdns.org/feed.xml", &s, e, 2);       /* (a home server's public name) */
+    CHECK(s.image[0] && e[0].chapters[0]);
+    snprintf(s.image, sizeof s.image, "https://img.example/cover.png");
+    pod_feed_reach("https://feeds.example/show.xml", &s, e, 2);
+    CHECK(!strcmp(s.image, "https://img.example/cover.png"));
+}
+
 int main(void)
 {
+    control_characters();
+    lan_addresses();
     dates();
     feed();
     oldest_first();

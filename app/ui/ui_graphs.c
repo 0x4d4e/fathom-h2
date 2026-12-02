@@ -88,10 +88,10 @@ void battery_row(list_kind_t k, int i, char *main, size_t mn, char *meta, size_t
             snprintf(main, mn, "%s", S.bat_days == 7 ? "Last 7 days" : "Last 24 hours");
             snprintf(meta, tn, "%s", S.bat_days == 7 ? "<Play>: 24 hours" : "<Play>: 7 days");
         } else if (i == 1) {
-            snprintf(main, mn, "Since full charge");
+            snprintf(main, mn, "Used since full charge");
             fmt_dur(d, sizeof d, S.bat.since.on_s);
-            snprintf(m1, sizeof m1, "%s, %d %%", d, S.bat.since.used);   /* (d translated) */
-            snprintf(m2, sizeof m2, "%d %%", S.bat.since.used);
+            snprintf(m1, sizeof m1, "%s, %d%%", d, S.bat.since.used);   /* (d translated) */
+            snprintf(m2, sizeof m2, "%d%%", S.bat.since.used);
             const char *alts[] = {m1, m2, NULL};
             if (S.bat.have_since) bat_meta(main, meta, tn, alts);
             else snprintf(meta, tn, "%s", dash);
@@ -114,8 +114,8 @@ void battery_row(list_kind_t k, int i, char *main, size_t mn, char *meta, size_t
                 snprintf(main + l, mn - l, ", %02d:%02d", at.hour, at.min);
             }
             fmt_dur(d, sizeof d, x->on_s);
-            snprintf(m1, sizeof m1, "%d%s%d %%, %s", x->pct_start, dash, x->pct_end, d);
-            snprintf(m2, sizeof m2, "%d%s%d %%", x->pct_start, dash, x->pct_end);
+            snprintf(m1, sizeof m1, "%d%s%d%%, %s", x->pct_start, dash, x->pct_end, d);
+            snprintf(m2, sizeof m2, "%d%s%d%%", x->pct_start, dash, x->pct_end);
             const char *alts[] = {m1, m2, NULL};
             bat_meta(main, meta, tn, alts);
         } else {
@@ -134,9 +134,9 @@ void battery_row(list_kind_t k, int i, char *main, size_t mn, char *meta, size_t
         snprintf(main, mn, "On battery");
         fmt_dur(d, sizeof d, x->on_s);
         char pc[16];
-        snprintf(pc, sizeof pc, "%d %%", x->used);
+        snprintf(pc, sizeof pc, "%d%%", x->used);
         tr_fill(m1, sizeof m1, "%s, %s used", d, pc);
-        snprintf(m2, sizeof m2, "%s, %d %%", d, x->used);
+        snprintf(m2, sizeof m2, "%s, %d%%", d, x->used);
         snprintf(m3, sizeof m3, "%s", d);
         const char *alts[] = {m1, m2, m3, NULL};
         bat_meta(main, meta, tn, alts);
@@ -154,8 +154,8 @@ void battery_row(list_kind_t k, int i, char *main, size_t mn, char *meta, size_t
         fmt_dur(d, sizeof d, x->act_s[a]);
         char per[32];
         tr_num(per, sizeof per, "%s min", x->min_per_pct[a]);
-        snprintf(m1, sizeof m1, "%s, 1 %%/%s", d, per);
-        snprintf(m2, sizeof m2, "1 %%/%s", per);
+        snprintf(m1, sizeof m1, "%s, 1%%/%s", d, per);
+        snprintf(m2, sizeof m2, "1%%/%s", per);
         const char *alts[] = {m1, m2, NULL};
         if (!x->act_s[a]) snprintf(meta, tn, "%s", dash);
         else if (x->min_per_pct[a]) bat_meta(main, meta, tn, alts);
@@ -339,8 +339,9 @@ void eqg_update(void)
     peak += S.eqe.preamp_db;
     if (S.eq_warn) {
         char num[16], t[64];
-        snprintf(num, sizeof num, "+%.1f dB", peak);
-        tr_fill(t, sizeof t, "%s over 0 dB", num, NULL);
+        /* what to do, by the preamp's own steps (0.5 dB): the peak, rounded up to one */
+        snprintf(num, sizeof num, "%.1f dB", ceil(peak * 2 - 1e-9) / 2);
+        tr_fill(t, sizeof t, "Lower preamp %s", num, NULL);
         set_text(S.eq_warn, t);
         show(S.eq_warn, peak > 0.05);
         /* on the side away from the peak, so it covers neither it nor its dot */
@@ -355,7 +356,7 @@ static int eqg_selected(void)
 {
     const level_t *l = &S.stack[S.depth - 1];
     if (l->kind == L_EQ_BAND) return l->parent >= 0 && l->parent < S.eqe.n ? (int)l->parent : -1;
-    if (l->kind == L_EQ_EDIT) return l->sel >= 1 && l->sel <= S.eqe.n ? l->sel - 1 : -1;
+    if (l->kind == L_EQ_EDIT) return l->sel >= 2 && l->sel <= S.eqe.n + 1 ? l->sel - 2 : -1;   /* (name, preamp, the bands) */
     return -1;
 }
 

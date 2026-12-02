@@ -1,0 +1,67 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; A header with a colour of its own, the time in its middle, the icons at fixed
+; places and the battery as a small bar beside its figure.
+[layout]
+format = 1
+
+[screen]
+bg = surface
+
+[text title]
+x = 10
+y = 0
+h = 28
+valign = middle
+text = {screen}
+font = head
+color = text
+overflow = scroll
+ends_before = time
+
+[text time]
+x = 132
+y = 0
+w = 56
+h = 28
+valign = middle
+align = center
+text = {clock}
+font = meta
+color = text_muted
+
+[icons status]
+right = 76
+y = 4
+gap = 4
+
+[text level]
+right = 34
+y = 0
+h = 28
+valign = middle
+text = {battery}
+font = meta
+color = text_muted
+
+[box cell]
+right = 8
+y = 9
+w = 22
+h = 10
+border = 1
+border_color = text_muted
+radius = 2
+
+[progress charge]
+right = 10
+y = 11
+w = 18
+h = 6
+source = battery
+style = bar
+radius = 0
+color = signal
+color.charging = select_bg
+bg = surface
+marker = no

@@ -13,6 +13,7 @@
 
 . /usr/lib/fathom/card.sh               # (card_disk, card_mount, card_wait, ...)
 LUN=/sys/kernel/config/usb_gadget/fathom/functions/mass_storage.0/lun.0
+CONF=/sys/kernel/config/usb_gadget/fathom/configs/c.1
 # (the card mounted: after it's been out and back it may be another mmcblk)
 DEV=$(awk '$2 == "/mnt/sd" { print $1; exit }' /proc/mounts)
 DEV=${DEV:-/dev/mmcblk0p1}
@@ -23,6 +24,10 @@ MSG=/tmp/fathom-usbdisk.msg
 say() { echo "usbdisk: $1"; }
 
 [ -d $LUN ] || { say "no USB drive function"; echo "USB drive mode isn't available" > $MSG; exit 1; }
+# The function there but not part of what the computer sees (the port left a
+# USB DAC by a player that stopped in USB DAC mode): lent, the card would be
+# unmounted for a computer that shows no drive, until the cable came out.
+[ -L $CONF/mass_storage.0 ] || { say "the USB drive function isn't linked (USB DAC?)"; echo "USB drive mode isn't available" > $MSG; exit 1; }
 [ "$(cat $STATE 2>/dev/null)" = configured ] || { say "not connected"; exit 0; }
 
 card_report_done                  # (in the first seconds after start-up: the boot report has the card open)

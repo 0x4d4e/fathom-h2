@@ -36,7 +36,6 @@
 #include "net/update.h"
 
 #define INSTALL_AGAIN N_("Couldn't install it: restart the player to try again")
-#define ANSWER_MAX (64 << 10)        /* GitHub's answer for 0.7.0: 8 KB, most of it the notes */
 
 static struct {
     pthread_mutex_t mu;
@@ -94,14 +93,30 @@ static void dl_progress(uint64_t done, uint64_t total, void *ctx)
     progress(done, (uint64_t)U.rel.size, ctx);
 }
 
+/* What an install keeps beside the new files: the kernel's and the player's
+ * copies (uImage.prev, fathom/bin/fathom-player.prev), their sizes now. */
+static int64_t kept_size(void)
+{
+    static const char *const kept[] = {"uImage", "fathom/bin/fathom-player"};
+    int64_t n = 0;
+    for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) {
+        char p[300];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", U.card, kept[i]);
+        if (stat(p, &st) == 0) n += (int64_t)st.st_size;
+    }
+    return n;
+}
+
 /* ---- the steps (each its own thread) ---- */
 
 static void *check_thread(void *arg)
 {
     (void)arg;
     thread_nice(19);
-    char *buf = malloc(ANSWER_MAX);
-    long n = buf ? http_get_retry(U.api, buf, ANSWER_MAX, &U.abort) : -1;
+    char *buf = malloc(UPDATE_ANSWER_MAX);
+    long n = buf ? http_get_retry(U.api, buf, UPDATE_ANSWER_MAX, &U.abort) : -1;
+    int err = update_check_error(n);
     update_release_t r;
     int parsed = n > 0 ? update_parse_release(buf, (size_t)n, &r) : -1;
     if (n <= 0) memset(&r, 0, sizeof r);
@@ -112,7 +127,8 @@ static void *check_thread(void *arg)
     if (U.quiet) {                   /* only a newer release shows, as if asked */
         int newer = n > 0 && !parsed && update_is_newer(r.tag, U.st.current);
         U.quiet = 0;
-        U.quiet_result = n > 0 ? 1 : -1;
+        /* (one too long was an answer too: asking again in an hour would get the same) */
+        U.quiet_result = n > 0 || err == UPDATE_ERR_TOO_LONG ? 1 : -1;
         snprintf(U.quiet_tag, sizeof U.quiet_tag, "%s", newer ? r.tag : "");
         if (newer) {
             U.rel = r;
@@ -127,8 +143,8 @@ static void *check_thread(void *arg)
     }
     snprintf(U.st.latest, sizeof U.st.latest, "%s", r.tag);
     if (U.abort) U.st.state = UI_UPD_IDLE;
-    else if (n < 0) fail_locked(UPDATE_ERR_NET, netclock_unset() ? netclock_why(NULL) : NULL);   /* (HTTPS needs the date: asked for) */
-    else if (n == 0) fail_locked(UPDATE_ERR_ANSWER, NULL);
+    else if (err == UPDATE_ERR_NET) fail_locked(err, netclock_unset() ? netclock_why(NULL) : NULL);   /* (HTTPS needs the date: asked for) */
+    else if (err) fail_locked(err, NULL);
     else if (r.tag[0] && !update_is_newer(r.tag, U.st.current)) U.st.state = UI_UPD_LATEST;
     else if (parsed) fail_locked(UPDATE_ERR_ANSWER, NULL);   /* newer, but nothing to install */
     else {
@@ -177,12 +193,14 @@ static void *download_thread(void *arg)
     if (mkdir(U.stage, 0755)) { err = UPDATE_ERR_WRITE; goto out; }
     snprintf(U.zip, sizeof U.zip, "%s/%s", U.stage, r->asset);
     set_state(UI_UPD_DOWNLOADING, (uint64_t)r->size);
-    int64_t got = http_download_retry(r->url, U.zip, dl_progress, NULL, &U.abort);
+    /* (no more than GitHub's size: it's exact, and a byte more is already damaged) */
+    int64_t got = http_download_retry_cap(r->url, U.zip, (uint64_t)r->size, dl_progress, NULL, &U.abort);
     fprintf(stderr, "update: %s: %lld of %lld bytes\n", r->url, (long long)got, (long long)r->size);
     if (U.abort) { err = UPDATE_ERR_CANCELLED; goto out; }
     /* the card, not the network (the room was reckoned before, but other things are written meanwhile) */
     if (got == HTTP_ERR_FULL) { err = UPDATE_ERR_SPACE; why = N_("The card is nearly full"); goto out; }
     if (got == HTTP_ERR_WRITE) { err = UPDATE_ERR_WRITE; goto out; }
+    if (got == HTTP_ERR_TOO_BIG) { err = UPDATE_ERR_DAMAGED; goto out; }
     if (got < 0) { err = UPDATE_ERR_DOWNLOAD; goto out; }
     if (got != r->size) { err = UPDATE_ERR_DAMAGED; goto out; }
     if (r->sha256[0]) {
@@ -198,10 +216,7 @@ static void *download_thread(void *arg)
             goto out;
         }
     }
-    char kernel[300];
-    struct stat st;
-    snprintf(kernel, sizeof kernel, "%s/uImage", U.card);
-    need = update_stage_needs(U.zip, cluster, stat(kernel, &st) == 0 ? (int64_t)st.st_size : 0);
+    need = update_stage_needs(U.zip, cluster, kept_size());
     if (need < 0) { err = UPDATE_ERR_ZIP; goto out; }
     free_now = update_free_space(U.card, NULL);
     if (free_now >= 0 && free_now < need) { nospace = 1; goto out; }
@@ -229,12 +244,8 @@ static void *install_thread(void *arg)
     int err = update_install(U.card, U.stage);
     int begun = err && update_install_begun(U.stage);
     int64_t need = 0;
-    if (err == UPDATE_ERR_SPACE) {       /* the old kernel's copy, and the modules' beside it */
-        char kernel[300];
-        struct stat st;
-        snprintf(kernel, sizeof kernel, "%s/uImage", U.card);
-        need = (stat(kernel, &st) == 0 ? (int64_t)st.st_size : 0) + (2 << 20);
-    }
+    if (err == UPDATE_ERR_SPACE)         /* the old kernel's and player's copies, and the modules' beside them */
+        need = kept_size() + (2 << 20);
     fprintf(stderr, "update: install %s: %s\n", U.rel.tag, !err ? "done" : begun ? "failed, begun" : "failed, nothing moved");
     pthread_mutex_lock(&U.mu);
     /* A failed install that had begun keeps its marker: the next start tries

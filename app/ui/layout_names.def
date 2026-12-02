@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Additional terms under GPLv3 section 7: see LICENSE. */
+/*
+ * The names a layout file may use (layout.h): the one list of them. The
+ * player, theme-check, the stand-alone checker (tools/themes) and the tables
+ * in THEMES.md and AGENTS_fathom_themes.md are all held to it by the tests.
+ *
+ * Once a Fathom with a name in it is out, the name stays and keeps its
+ * meaning: themes on people's cards use it. New names go at the end of their
+ * list.
+ *
+ * LAYOUT_CALL(name, where, what)     a text a layout shows as {name}
+ * LAYOUT_FLAG(name, where, what)     a state: when = name, color.name = ...
+ * where: ANY (every screen), NP (Now Playing), HDR (the header) or LIST (a
+ * list's rows, and Home's)
+ */
+
+#ifdef LAYOUT_CALL
+LAYOUT_CALL(title,      NP,  "The first line: the song's title. On the radio the station, for a podcast the episode; with nothing playing, \"Nothing playing\".")
+LAYOUT_CALL(artist,     NP,  "The second line: the artist. On the radio the song, for a podcast the show.")
+LAYOUT_CALL(album,      NP,  "The third line: the album. On the radio the song's artist, for a podcast the chapter.")
+LAYOUT_CALL(position,   NP,  "Time played, as 1:23. While seeking with the wheel, the time the marker is at; on the radio, the time listened.")
+LAYOUT_CALL(remaining,  NP,  "Time left, as -2:10. Empty on the radio.")
+LAYOUT_CALL(length,     NP,  "The song's length, as 3:33. Empty on the radio.")
+LAYOUT_CALL(format,     NP,  "The format as Fathom writes it: FLAC 16/44.1, with \"EQ\" after it while an equalizer changes the sound.")
+LAYOUT_CALL(codec,      NP,  "The kind of file alone: FLAC, MP3, DSD64.")
+LAYOUT_CALL(bits,       NP,  "Bits per sample: 16, 24. Empty when the format has none (MP3).")
+LAYOUT_CALL(rate,       NP,  "The sample rate in kHz: 44.1, 96.")
+LAYOUT_CALL(output,     NP,  "Where the sound goes (Headphones, Line out, the Bluetooth headphones' name), with \"Bit-perfect\" after it in Pure mode.")
+LAYOUT_CALL(next,       NP,  "\"Next:\" and the song after this one, or \"Stops after this track\". Empty when nothing follows.")
+LAYOUT_CALL(next_title, NP,  "The song after this one, without \"Next:\".")
+LAYOUT_CALL(queue,      NP,  "The place in the queue, as 3/12. Empty when one song alone plays.")
+LAYOUT_CALL(index,      NP,  "The song's number in the queue: 3.")
+LAYOUT_CALL(count,      NP,  "How many songs the queue has: 12.")
+LAYOUT_CALL(track,      NP,  "The track number on its album. Empty when the file has none.")
+LAYOUT_CALL(disc,       NP,  "The disc number. Empty when the file has none.")
+LAYOUT_CALL(year,       NP,  "The year. Empty when the file has none.")
+LAYOUT_CALL(state,      NP,  "Playing, Paused or Stopped; on the radio Live, Connecting, Stopped or that the station can't be reached.")
+LAYOUT_CALL(clock,      ANY, "The time of day, as 14:05. Empty until the clock is set.")
+LAYOUT_CALL(battery,    ANY, "The battery's charge, as 85%. Empty until it is known.")
+LAYOUT_CALL(screen,     HDR, "The screen's name, as the header says it: Albums behind a back mark, \"Playing\" and the place in the queue.")
+LAYOUT_CALL(place,      HDR, "The screen's name alone, without the back mark: Albums, 16 pièces, Playing · 3/12.")
+LAYOUT_CALL(sleep,      ANY, "The sleep timer: the minutes left, as 25 min, or \"End of album\". Empty when it is off.")
+LAYOUT_CALL(volume,     ANY, "How far the volume is turned up, 0 to 100, for what plays now (the headphones, Bluetooth headphones, a USB DAC; the line out is fixed at 100). Empty until it is known.")
+#endif
+
+#ifdef LAYOUT_FLAG
+LAYOUT_FLAG(active,      NP,  "Something is loaded: playing, paused, or the radio.")
+LAYOUT_FLAG(playing,     ANY, "Sound is playing.")
+LAYOUT_FLAG(paused,      ANY, "Paused.")
+LAYOUT_FLAG(stopped,     ANY, "Nothing is loaded, or the queue played to its end.")
+LAYOUT_FLAG(radio,       NP,  "A radio station.")
+LAYOUT_FLAG(podcast,     NP,  "A podcast episode.")
+LAYOUT_FLAG(live,        NP,  "The radio, connected and playing.")
+LAYOUT_FLAG(connecting,  NP,  "The radio, connecting or reconnecting.")
+LAYOUT_FLAG(cover,       NP,  "There is a picture to show: the album's cover, the station's logo, the show's cover.")
+LAYOUT_FLAG(scrubbing,   NP,  "The wheel is moving the seek marker.")
+LAYOUT_FLAG(shuffle,     ANY, "Shuffle is on.")
+LAYOUT_FLAG(repeat,      ANY, "Repeat all is on.")
+LAYOUT_FLAG(repeat_one,  ANY, "Repeat one is on.")
+LAYOUT_FLAG(stop_after,  NP,  "Playback stops after this track.")
+LAYOUT_FLAG(bitperfect,  NP,  "Pure mode, and nothing changes the samples.")
+LAYOUT_FLAG(next,        NP,  "There is a song after this one.")
+LAYOUT_FLAG(queue,       NP,  "The queue has more than one song.")
+LAYOUT_FLAG(eq,          ANY, "An equalizer is changing the sound.")
+LAYOUT_FLAG(charging,    ANY, "The player is charging.")
+LAYOUT_FLAG(bluetooth,   ANY, "Bluetooth headphones are connected.")
+LAYOUT_FLAG(wifi,        ANY, "A Wi-Fi network is joined.")
+LAYOUT_FLAG(selected,    LIST, "The row the selection is on.")
+LAYOUT_FLAG(current,     LIST, "The row of what is playing: the song, its album in a list of albums, the station.")
+LAYOUT_FLAG(odd,         LIST, "Every other row of the list: the second, the fourth and so on.")
+LAYOUT_FLAG(favourite,   NP,  "The song is one of your favourites.")
+LAYOUT_FLAG(lossless,    NP,  "The file is lossless: FLAC, ALAC, WAV, AIFF, APE, WavPack or DSD.")
+LAYOUT_FLAG(hires,       NP,  "More than CD quality: over 16 bits, over 48 kHz, or DSD.")
+LAYOUT_FLAG(low_battery, ANY, "The battery is at 15 % or less, and not charging.")
+LAYOUT_FLAG(headphones,  ANY, "The sound goes to the headphones socket.")
+LAYOUT_FLAG(line_out,    ANY, "The sound goes to the line out.")
+LAYOUT_FLAG(sleep,       ANY, "The sleep timer is on.")
+LAYOUT_FLAG(prev_key,    ANY, "Prev was just pressed: for half a second after it goes back a song, and as long as it is held to wind back.")
+LAYOUT_FLAG(next_key,    ANY, "Next was just pressed: for half a second after it skips to the next song, and as long as it is held to wind forward.")
+#endif

@@ -3,6 +3,7 @@
 #include "library/playlist.h"
 #include "core/path.h"
 #include "core/utf8.h"
+#include "library/text.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -169,27 +170,6 @@ int m3u_parse(const char *text, size_t len, const char *dir, const char *fallbac
     return 0;
 }
 
-/* One line's bytes are UTF-8. */
-static int utf8_line(const unsigned char *s, size_t n)
-{
-    for (size_t i = 0; i < n;) {
-        unsigned c = s[i];
-        size_t k = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 9;
-        if (k == 9 || (k && i + k >= n)) return 0;
-        for (size_t j = 1; j <= k; j++)
-            if ((s[i + j] & 0xC0) != 0x80) return 0;
-        i += k + 1;
-    }
-    return 1;
-}
-
-/* Windows-1252 at 0x80-0x9F (Latin-1 has control codes there): ’ “ ” – … € */
-static const uint16_t CP1252[32] = {
-    0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
-    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178};
-
-static uint32_t cp1252(unsigned char c) { return c >= 0x80 && c < 0xA0 ? CP1252[c - 0x80] : c; }
-
 /* An .m3u's lines that aren't UTF-8 (in Windows' code page, as Windows
  * players and older software write them) as UTF-8, taken as Windows-1252
  * (Latin-1's letters, and ’ “ ” – …): "Café" spelt so never matched the
@@ -208,13 +188,13 @@ static char *latin1_lines(const char *in, size_t *len)
         for (size_t i = 0; i < n;) {
             size_t e = i;
             while (e < n && in[e] != '\n') e++;
-            if (utf8_line((const unsigned char *)in + i, e - i)) {
+            if (text_utf8_valid((const unsigned char *)in + i, e - i)) {
                 if (out) memcpy(out + w, in + i, e - i);
                 w += e - i;
             } else {
                 bad = 1;
                 char tmp[3];   /* (counting) */
-                for (size_t j = i; j < e; j++) w += utf8_encode(cp1252((unsigned char)in[j]), out ? out + w : tmp);
+                for (size_t j = i; j < e; j++) w += utf8_encode(text_cp1252((unsigned char)in[j]), out ? out + w : tmp);
             }
             if (e < n) {
                 if (out) out[w] = '\n';

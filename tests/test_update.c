@@ -264,6 +264,14 @@ static void test_versions(void)
     CHECK(update_is_newer("v1.0.0", "v0.12.9"));
     CHECK(update_is_newer("v0.10.0", "v0.9.0"));            /* numbers, not text */
     CHECK(!update_is_newer("v0.7.0", "v0.7.0"));
+    /* main between releases, tagged v0.25.0-dev: the published 0.24.x are older (described from
+     * v0.23.0, as main was before the tag, 0.24.1 was offered over the 0.25.0 code), 0.25.0 newer */
+    CHECK(update_is_newer("v0.24.1", "v0.23.0-243-gd570e36"));
+    CHECK(!update_is_newer("v0.24.1", "v0.25.0-dev"));
+    CHECK(!update_is_newer("v0.24.1", "v0.25.0-dev-3-gabc1234"));
+    CHECK(!update_is_newer("v0.24.1", "v0.25.0-dev-3-gabc1234-dirty"));
+    CHECK(update_is_newer("v0.25.0", "v0.25.0-dev-3-gabc1234"));
+    CHECK(update_is_newer("v0.25.1", "v0.25.0-dev"));
     CHECK(!update_is_newer("v0.6.2", "v0.7.0"));             /* never a downgrade */
     CHECK(!update_is_newer("v0.7.0", "v0.7.0-12-gabc1234"));  /* a dev build counts as its tag */
     CHECK(update_is_newer("v0.7.1", "v0.7.0-12-gabc1234-dirty"));
@@ -331,6 +339,15 @@ static void test_release(void)
                          "\"browser_download_url\":\"http://10.42.0.2:8000/r.zip\"}]}";
     CHECK(update_parse_release(http_d, strlen(http_d), &r) == 0 &&
           !strcmp(r.sha256, "014fa7f8f8e2323c7873f23dd825cbd907d3a31893d1e57c2c95d6006c451236"));
+    /* ...and only from the home network or the USB link: never a host out on the internet */
+    const char *http_pub = "{\"tag_name\":\"v0.8.0\",\"assets\":[{\"name\":\"fathom-h2-0.8.0.zip\",\"size\":9,"
+                           "\"digest\":\"sha256:014FA7F8F8E2323C7873F23DD825CBD907D3A31893D1E57C2C95D6006C451236\","
+                           "\"browser_download_url\":\"http://cdn.example.com/r.zip\"}]}";
+    CHECK(update_parse_release(http_pub, strlen(http_pub), &r) == -1);
+    const char *http_lan = "{\"tag_name\":\"v0.8.0\",\"assets\":[{\"name\":\"fathom-h2-0.8.0.zip\",\"size\":9,"
+                           "\"digest\":\"sha256:014FA7F8F8E2323C7873F23DD825CBD907D3A31893D1E57C2C95D6006C451236\","
+                           "\"browser_download_url\":\"http://192.168.1.20:8000/r.zip\"}]}";
+    CHECK(update_parse_release(http_lan, strlen(http_lan), &r) == 0);
     /* OTA_fathom-h2-VERSION (the same zip, for this updater) wins over the zip,
      * listed before or after it; one being uploaded still, or another
      * version's, is passed over for the zip */
@@ -350,6 +367,14 @@ static void test_release(void)
                           "{\"name\":\"OTA_fathom-h2-0.12.0\",\"size\":9,\"browser_download_url\":\"https://x/OTA_o\"},"
                           "{\"name\":\"fathom-h2-0.13.0.zip\",\"size\":9,\"browser_download_url\":\"https://x/r.zip\"}]}";
     CHECK(update_parse_release(ota_old, strlen(ota_old), &r) == 0 && !strcmp(r.asset, "fathom-h2-0.13.0.zip"));
+    /* names and addresses with control characters (net/neturl.h): passed over */
+    const char *odd = "{\"tag_name\":\"v0.13.0\",\"assets\":["
+                      "{\"name\":\"fathom-h2-0.13.0\\n.zip\",\"size\":9,\"browser_download_url\":\"https://x/a.zip\"},"
+                      "{\"name\":\"fathom-h2-0.13.0.zip\",\"size\":9,\"browser_download_url\":\"https://x/r.zip\\nhttps://y/\"}]}";
+    CHECK(update_parse_release(odd, strlen(odd), &r) == -1);
+    const char *odd_tag = "{\"tag_name\":\"v0.13.0+\\nx\",\"assets\":["
+                          "{\"name\":\"fathom-h2-0.13.0.zip\",\"size\":9,\"browser_download_url\":\"https://x/r.zip\"}]}";
+    CHECK(update_parse_release(odd_tag, strlen(odd_tag), &r) == -1);
     CHECK(update_parse_release("[]", 2, &r) == -1);
     CHECK(update_parse_release("{\"tag_name\":", 12, &r) == -1);
 }
@@ -415,6 +440,10 @@ static void test_stage_and_install(void)
     CHECK(is(at("card/uImage.prev"), "old kernel"));
     CHECK(is(at("card/fathom/wifi/modules.prev/brcmfmac.ko"), "old module"));   /* with the old kernel */
     CHECK(t_exists(at("card/fathom/boot-new")));                   /* for h2boot: a kernel to try */
+    /* the player replaced kept, and the new one marked for S90fathom, with the release's name */
+    CHECK(is(at("card/fathom/bin/fathom-player.prev"), "old player"));
+    CHECK(is(at("card/fathom/player-new"), "fathom-h2-0.8.0\n"));
+    CHECK(!t_exists(at("card/fathom/bin/fathom-player.prev.part")));
     CHECK(update_resume(at("card"), stage) == 0);                /* nothing left to do */
 
     /* A second update: uImage.prev is the one before it */
@@ -423,6 +452,7 @@ static void test_stage_and_install(void)
     CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
     CHECK(update_install(at("card"), stage) == UPDATE_OK);
     CHECK(is(at("card/uImage"), "newer kernel") && is(at("card/uImage.prev"), "new kernel"));
+    CHECK(same_file(at("card/fathom/bin/fathom-player.prev"), g_big, sizeof g_big));   /* (the first update's) */
     CHECK(is(at("card/fathom/wifi/modules.prev/brcmfmac.ko"), "new module"));
     /* after a fallback (h2boot): the failed kernel and modules go at the next install */
     put(at("card/uImage.failed"), "a kernel that didn't start");
@@ -475,9 +505,37 @@ static void test_resume(void)
     mkdir(stage, 0755);
     CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
     put(at("card/fathom/update/INSTALLING"), "installing\n");
+    put(at("card/fathom/player-new"), "fathom-h2-0.7.0\n");          /* (an earlier install's, left) */
     CHECK(update_resume(at("card"), stage) == 1);
     check_installed("new kernel");
     CHECK(is(at("card/uImage.prev"), "old kernel"));
+    /* (begun by a player from before, which kept no player: none marked new,
+     * and an earlier mark gone, its .prev not the one before this) */
+    CHECK(!t_exists(at("card/fathom/bin/fathom-player.prev")) && !t_exists(at("card/fathom/player-new")));
+
+    /* 1b. right after it began, by a player that kept the old one: marked new as it goes in */
+    make_card();
+    mkdir(stage, 0755);
+    CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
+    put(at("card/fathom/update/INSTALLING"), "installing\nkept\nplayer\n");
+    put(at("card/uImage.prev"), "old kernel");
+    put(at("card/fathom/bin/fathom-player.prev"), "old player");
+    CHECK(update_resume(at("card"), stage) == 1);
+    check_installed("new kernel");
+    CHECK(is(at("card/fathom/bin/fathom-player.prev"), "old player") && is(at("card/fathom/player-new"), "fathom-h2-0.8.0\n"));
+
+    /* 1c. the new player in, then cut: its mark there (written before it moved), not written again */
+    make_card();
+    mkdir(stage, 0755);
+    CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
+    put(at("card/fathom/update/INSTALLING"), "installing\nkept\nplayer\n");
+    put(at("card/uImage.prev"), "old kernel");
+    put(at("card/fathom/bin/fathom-player.prev"), "old player");
+    put(at("card/fathom/player-new"), "fathom-h2-0.8.0\nlibrary\n");   /* (as the new player leaves it) */
+    CHECK(rename(at("card/fathom/update/sd/fathom/bin/fathom-player"), at("card/fathom/bin/fathom-player")) == 0);
+    CHECK(update_resume(at("card"), stage) == 1);
+    check_installed("new kernel");
+    CHECK(is(at("card/fathom/player-new"), "fathom-h2-0.8.0\nlibrary\n"));
 
     /* 2. halfway: the player and the modules in, the kernel not */
     make_card();
@@ -556,25 +614,40 @@ static void test_kept_first(void)
     check_installed("new kernel");
     CHECK(is(at("card/uImage.prev"), "old kernel"));
 
+    /* 1b. the same for the player's copy: refused before anything moved, no mark */
+    make_card();
+    mkdir(stage, 0755);
+    CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
+    CHECK(mkdir(at("card/fathom/bin/fathom-player.prev.part"), 0755) == 0);
+    CHECK(update_install(at("card"), stage) != UPDATE_OK);
+    CHECK(!update_install_begun(stage) && t_exists(at("card/fathom/update/READY")));
+    CHECK(is(at("card/uImage"), "old kernel") && is(at("card/fathom/bin/fathom-player"), "old player"));
+    CHECK(!t_exists(at("card/fathom/player-new")) && !t_exists(at("card/fathom/bin/fathom-player.prev")));
+    CHECK(rmdir(at("card/fathom/bin/fathom-player.prev.part")) == 0);
+    CHECK(update_install(at("card"), stage) == UPDATE_OK);
+    check_installed("new kernel");
+    CHECK(is(at("card/fathom/bin/fathom-player.prev"), "old player") && t_exists(at("card/fathom/player-new")));
+
     /* 2. an install that fails once it has begun: the marker says the copy
      * is made, and finishing it doesn't make it again (here it couldn't) */
     make_card();
     mkdir(stage, 0755);
     CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
-    CHECK(chmod(at("card/fathom/bin"), 0555) == 0);
-    if (access(at("card/fathom/bin"), W_OK) != 0) {
+    CHECK(chmod(at("card/fathom/assets"), 0555) == 0);
+    if (access(at("card/fathom/assets"), W_OK) != 0) {
         CHECK(update_install(at("card"), stage) == UPDATE_ERR_INSTALL);
         CHECK(update_install_begun(stage));
-        CHECK(is(at("card/fathom/update/INSTALLING"), "installing\nkept\n"));
+        CHECK(is(at("card/fathom/update/INSTALLING"), "installing\nkept\nplayer\n"));
         CHECK(is(at("card/uImage.prev"), "old kernel") && is(at("card/uImage"), "old kernel"));
-        CHECK(chmod(at("card/fathom/bin"), 0755) == 0);
+        CHECK(is(at("card/fathom/bin/fathom-player.prev"), "old player"));
+        CHECK(chmod(at("card/fathom/assets"), 0755) == 0);
         CHECK(mkdir(at("card/uImage.prev.part"), 0755) == 0);
         CHECK(update_resume(at("card"), stage) == 1);
         check_installed("new kernel");
         CHECK(is(at("card/uImage.prev"), "old kernel"));
         CHECK(rmdir(at("card/uImage.prev.part")) == 0);
     }
-    CHECK(chmod(at("card/fathom/bin"), 0755) == 0);
+    CHECK(chmod(at("card/fathom/assets"), 0755) == 0);
 
     /* 3. begun by a player from before (its marker has no "kept"), the copy
      * not made yet and not possible now: not finished, the kernel not touched */
@@ -607,12 +680,58 @@ static void test_real_release(void)
     update_remove_tree(stage);
 }
 
+/* A release whose answer is over 64 KB (long notes): read whole, its zip found;
+ * and one over the cap said as too long, not as GitHub not reached */
+static const char *g_answer;
+static size_t g_answer_len;
+
+/* As http_get: the whole answer if it fits in cap - 1 bytes, else -2 */
+static long answer_get(const char *url, char *buf, size_t cap, const volatile int *abort)
+{
+    (void)url; (void)abort;
+    if (g_answer_len + 1 > cap) return -2;
+    memcpy(buf, g_answer, g_answer_len + 1);
+    return (long)g_answer_len;
+}
+
+static void test_long_answer(void)
+{
+    /* GitHub puts the notes (body) after the assets */
+    size_t cap = 200 << 10;
+    char *json = malloc(cap);
+    size_t n = (size_t)snprintf(json, cap, "{\"tag_name\":\"v0.30.0\",\"assets\":[{\"name\":\"OTA_fathom-h2-0.30.0\","
+                                "\"size\":9,\"browser_download_url\":\"https://x/OTA_r\"}],\"body\":\"");
+    while (n + 64 < cap) n += (size_t)snprintf(json + n, cap - n, "- Fixed: a long line of notes, \\\"quoted\\\".\\r\\n");
+    n += (size_t)snprintf(json + n, cap - n, "\"}");
+    CHECK(n > (100 << 10));
+    g_answer = json;
+    g_answer_len = n;
+    http_test_tries(answer_get, NULL, 0, 0);
+    char *buf = malloc(UPDATE_ANSWER_MAX);
+    long got = http_get_retry(UPDATE_API, buf, UPDATE_ANSWER_MAX, NULL);
+    CHECKF(got == (long)n, "read %ld of %zu", got, n);
+    CHECK(update_check_error(got) == UPDATE_OK);
+    update_release_t r;
+    CHECK(got > 0 && update_parse_release(buf, (size_t)got, &r) == 0 && !strcmp(r.asset, "OTA_fathom-h2-0.30.0"));
+    /* the old cap's case: too long, in words of its own */
+    got = http_get_retry(UPDATE_API, buf, 64 << 10, NULL);
+    CHECK(got == -2);
+    CHECK(update_check_error(got) == UPDATE_ERR_TOO_LONG);
+    CHECK(strcmp(update_error_text(UPDATE_ERR_TOO_LONG), update_error_text(UPDATE_ERR_NET)));
+    CHECK(update_check_error(-1) == UPDATE_ERR_NET && update_check_error(-3) == UPDATE_ERR_NET);
+    CHECK(update_check_error(0) == UPDATE_ERR_ANSWER);
+    http_test_tries(NULL, NULL, 2000, 5000);
+    free(buf);
+    free(json);
+}
+
 int main(void)
 {
     for (size_t i = 0; i < sizeof g_big; i++) g_big[i] = (unsigned char)((i * 2654435761u) >> 13 ^ (i % 251 ? 0 : 7));
     t_mkdtemp(g_tmp, sizeof g_tmp, "fathom-update");
     test_versions();
     test_release();
+    test_long_answer();
     test_sha256();
     test_zip();
     test_stage_and_install();

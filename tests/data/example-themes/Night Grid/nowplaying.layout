@@ -1,0 +1,95 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Night Grid's Now Playing: a picture of a grid behind everything, the cover
+; in a lit frame, big times and a bar of segments with a lit knob.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+image = grid.png
+
+[image frame]
+x = 3
+y = 0
+file = frame.png
+
+[cover art]
+x = 16
+y = 13
+size = 120
+radius = 0
+shadow = none
+
+[text title]
+x = 156
+y = 10
+w = 156
+lines = 2
+text = {title}
+font = title
+color = signal
+
+[text artist]
+x = 156
+y = 74
+w = 156
+text = {artist}
+font = body
+color = artist
+overflow = scroll
+
+[text album]
+x = 156
+y = 102
+w = 156
+text = {album}
+font = meta
+color = album
+overflow = scroll
+
+[text position]
+x = 14
+y = 142
+text = {position}
+font = 48
+color = text
+color.scrubbing = signal
+
+[text remaining]
+right = 14
+y = 162
+text = {remaining}
+font = body
+color = text_muted
+when = !radio
+
+[text state]
+right = 14
+y = 162
+text = {state}
+font = body
+color = signal
+when = radio
+
+[text kind]
+x = 110
+y = 166
+w = 110
+align = center
+text = {format}
+font = meta
+color = battery
+gives_way_to = state
+
+[progress bar]
+x = 14
+y = 196
+w = 292
+h = 6
+style = segments
+segments = 36
+gap = 2
+color = signal
+bg = surface
+knob = knob.png

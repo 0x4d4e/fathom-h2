@@ -17,7 +17,7 @@ static inline void sound_text_width(int pct, char *out, size_t cap)
 {
     if (pct == WIDTH_MONO) snprintf(out, cap, "%s", tr("Mono"));
     else if (pct == WIDTH_NORMAL) snprintf(out, cap, "%s", tr("Off"));
-    else snprintf(out, cap, "%d %%", pct);
+    else snprintf(out, cap, "%d%%", pct);
 }
 
 static inline void sound_text_balance(int db, char *out, size_t cap)

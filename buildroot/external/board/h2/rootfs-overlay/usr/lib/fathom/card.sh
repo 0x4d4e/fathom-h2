@@ -80,5 +80,24 @@ card_report_done() {
 # until a card is put in (fathom-sdcard's add starts it all again)
 card_wait() {
     touch $CARD_OUT
+    cardout_start
+}
+
+# fathom-cardout's screen while the card is there: Power held switches off,
+# and on battery it switches off by itself after 10 minutes (S90fathom, between
+# the tries of a player that can't start). cardout_stop: gone again, the screen
+# given back for the player (it lets go as it exits; killed after a second).
+cardout_start() {
     start-stop-daemon -S -q -b -m -p $CARDOUT_PID -x /usr/sbin/fathom-cardout
+}
+cardout_stop() {
+    [ -f $CARDOUT_PID ] || return 0
+    co_p=$(cat $CARDOUT_PID)
+    rm -f $CARDOUT_PID
+    kill "$co_p" 2>/dev/null || return 0
+    for co_i in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$co_p" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    kill -9 "$co_p" 2>/dev/null
 }

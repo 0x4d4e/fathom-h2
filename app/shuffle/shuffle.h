@@ -6,7 +6,8 @@
  * long-unheard songs, keeps musical units together, and avoids replaying the
  * end of the previous cycle.
  *
- * Pure C, no allocation outside shuf_build(), no global state between calls.
+ * Pure C, no allocation outside shuf_build(), no global state between calls;
+ * shuf_build can run on two threads at once.
  */
 #ifndef FATHOM_SHUFFLE_H
 #define FATHOM_SHUFFLE_H
@@ -17,19 +18,20 @@
 #define SHUF_F_NEVER  0x01u  /* user flag: never include in shuffle */
 #define SHUF_F_SPOKEN 0x02u  /* audiobook / podcast (by genre or folder) */
 
-typedef struct {
+typedef struct {           /* 32 bytes (50,000 songs: 1.6 MB; was 40 with a 64-bit date) */
     uint32_t id;           /* stable track id */
     uint32_t artist;       /* normalized artist key (album artist, "feat." stripped) */
     uint32_t album;        /* album key, unique per album */
     uint32_t unit;         /* 0 = standalone; tracks sharing a non-zero value form a unit */
-    uint16_t disc;
-    uint16_t track;
     uint32_t duration_ms;
-    int64_t  last_played;  /* unix seconds, 0 = never played */
+    uint32_t last_played;  /* unix seconds, 0 = never played (32 bits: until 2106) */
+    uint16_t track;
     uint16_t play_count;
     uint16_t skip_count;   /* skipped within the first 30 s */
+    uint8_t  disc;         /* (255 at most: higher numbers are 255) */
     uint8_t  flags;        /* SHUF_F_* */
 } shuf_track_t;
+_Static_assert(sizeof(shuf_track_t) == 32, "shuf_track_t: 32 bytes (a big library's Shuffle all holds one a song)");
 
 typedef enum {
     SHUF_MODE_SONGS = 0,   /* unit = track (or kept-together unit), spread by artist then album */

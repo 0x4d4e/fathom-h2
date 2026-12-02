@@ -6,6 +6,7 @@
  * silent real-time output.
  */
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "core/fsafe.h"
 #include "audio/engine.h"
 #include "audio/output.h"
 #include "core/clock.h"
@@ -22,6 +24,7 @@
 #include "library/library.h"
 #include "library/playlist.h"
 #include "player/player.h"
+#include "test_db.h"
 #include "test_flac.h"
 #include "test_util.h"
 
@@ -72,6 +75,13 @@ static int64_t cur_id(player_t *p)
     player_now_t n;
     player_now(p, &n);
     return n.track.id;
+}
+
+/* A big Shuffle all's order, made by its worker: ticks until the tick takes it */
+static void tick_till_queued(player_t *p)
+{
+    player_tick(p);
+    WAIT_UNTIL((player_tick(p), player_queue_len(p) > 0));
 }
 
 static int playing(player_t *p)
@@ -303,6 +313,47 @@ static void test_removed(const char *dir)
     library_close(lib);
 }
 
+/* Add to queue or Play next with nothing queued, while the radio plays: the
+ * songs are cued under it and the station plays on (it was stopped, and
+ * "Added to queue" said over the silence) */
+static void test_queue_under_radio(const char *dir)
+{
+    char music[300], path[400], db[300], art[300];
+    snprintf(music, sizeof music, "%s/underradio", dir);
+    snprintf(db, sizeof db, "%s/underradio.db", dir);
+    snprintf(art, sizeof art, "%s/underradio-art", dir);
+    mkdir(music, 0755);
+    for (int i = 0; i < 2; i++) {
+        snprintf(path, sizeof path, "%s/%02d.flac", music, i + 1);
+        CHECK(write_flac(path, i + 1) == 0);
+    }
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 2);
+    lib_list_t albums, tr;
+    CHECK(library_list(lib, LIB_ALBUMS, 0, &albums) == 1);
+    CHECK(library_list(lib, LIB_ALBUM_TRACKS, albums.ids[0], &tr) == 2);
+    out_null_stats_t ns;
+    out_null_create(&g_inner, &ns);
+    engine_t *eng = engine_new(&g_inner);
+    player_t *p = player_new(lib, eng);
+
+    radio_station_t rs = {.name = "A station", .url = "nothing://127.0.0.1/none"};
+    player_radio_play(p, &rs, 1, 0);
+    player_add_to_queue(p, tr.ids, 1);
+    CHECK(player_radio(p));
+    player_play_next(p, &tr.ids[1], 1);
+    CHECK(player_radio(p));
+    player_now_t n;
+    player_now(p, &n);
+    CHECK(n.radio);
+
+    player_free(p);
+    engine_free(eng);
+    library_list_free(&tr);
+    library_list_free(&albums);
+    library_close(lib);
+}
+
 /* A long file's place, cued after a restart (not played since) and left for
  * another song: kept (it was only in memory, lost) */
 static void test_long_cued(const char *dir)
@@ -348,6 +399,116 @@ static void test_long_cued(const char *dir)
     CHECK(at >= 5 * 60 * 1000 && at < 6 * 60 * 1000);
     if (!(at >= 5 * 60 * 1000 && at < 6 * 60 * 1000)) fprintf(stderr, "long file kept at %u ms\n", at);
     player_free(q);
+    engine_free(eng);
+    library_list_free(&tr);
+    library_close(lib);
+}
+
+/* A seek on a song that is only cued (after a restart) or paused: it moves
+ * there and stays as it was, and Play goes on from there. (Cued, the seek was
+ * dropped: on Now Playing the wheel moved the marker and Play did nothing.) */
+static void test_seek_cued(const char *dir)
+{
+    char music[300], path[400], db[300], art[300], queue[300];
+    snprintf(music, sizeof music, "%s/seekcue", dir);
+    snprintf(db, sizeof db, "%s/seekcue.db", dir);
+    snprintf(art, sizeof art, "%s/seekcue-art", dir);
+    snprintf(queue, sizeof queue, "%s/seekcue-queue.txt", dir);
+    mkdir(music, 0755);
+    snprintf(path, sizeof path, "%s/01.flac", music);
+    CHECK(write_flac_long(path, 21 * 60) == 0);      /* (a long file: it remembers its place) */
+    snprintf(path, sizeof path, "%s/02.flac", music);
+    CHECK(write_flac_long(path, 60) == 0);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 2);
+    lib_list_t tr;
+    CHECK(library_list(lib, LIB_SONGS, 0, &tr) == 2);
+    lib_track_t lt;
+    if (tr.n == 2 && library_track(lib, tr.ids[0], &lt) == 0 && lt.duration_ms > 60000) {   /* the minute first */
+        int64_t x = tr.ids[0];
+        tr.ids[0] = tr.ids[1];
+        tr.ids[1] = x;
+    }
+    out_null_stats_t ns;
+    out_null_create(&g_inner, &ns);
+    engine_t *eng = engine_new(&g_inner);
+    player_t *p = player_new(lib, eng);
+    eng_status_t st;
+
+    /* cued: the place moves, within the song, and nothing starts */
+    player_cue(p, tr.ids, 2, 0);
+    CHECK(cur_id(p) == tr.ids[0] && !playing(p) && now_pos(p) == 0);
+    player_seek_by(p, 30000);
+    CHECK(now_pos(p) == 30000);
+    player_seek_by(p, -10000);
+    CHECK(now_pos(p) == 20000);
+    player_seek_by(p, 10 * 60 * 1000);
+    CHECK(now_pos(p) == 59500);
+    player_seek_by(p, -10 * 60 * 1000);
+    CHECK(now_pos(p) == 0);
+    player_seek_by(p, 20000);
+    WAIT_FOR(p, 0, 100);
+    engine_status(eng, &st);
+    CHECK(!playing(p) && st.state == ENG_STOPPED && now_pos(p) == 20000);
+    /* switched off and on: still there */
+    CHECK(player_save(p, queue) == 0);
+    player_free(p);
+    p = player_new(lib, eng);
+    CHECK(player_restore(p, queue) == 0 && cur_id(p) == tr.ids[0] && !playing(p) && now_pos(p) == 20000);
+    player_seek_by(p, 5000);
+    CHECK(now_pos(p) == 25000);
+    /* Play: from there (this output takes sound faster than it would play:
+     * no telling how far it has got, only that it didn't start before) */
+    player_toggle_pause(p);
+    engine_status(eng, &st);
+    CHECK(st.starting ? st.start_ms == 25000 : st.pos_ms >= 25000);
+    WAIT_FOR(p, (engine_status(eng, &st), st.state == ENG_PLAYING && !st.starting), SLOW);   /* (opened, and on it) */
+    uint32_t at = now_pos(p);
+    CHECK(playing(p) && st.state == ENG_PLAYING && at >= 25000);
+    if (at < 25000) fprintf(stderr, "cued seek, then Play: at %u ms\n", at);
+
+    /* paused: there, and still paused; Play: from there */
+    player_pause(p, 1);
+    WAIT_FOR(p, (engine_status(eng, &st), st.state == ENG_PAUSED), SLOW);
+    uint32_t before = now_pos(p);
+    player_seek_by(p, 15000);
+    WAIT_FOR(p, now_pos(p) + 100 >= before + 15000, SLOW);
+    WAIT_FOR(p, 0, 200);                             /* (and it stays there: nothing plays on) */
+    engine_status(eng, &st);
+    at = now_pos(p);
+    CHECK(!playing(p) && st.state == ENG_PAUSED && at + 100 >= before + 15000 && at <= before + 15000);
+    if (!(at + 100 >= before + 15000 && at <= before + 15000)) fprintf(stderr, "paused seek: %u -> %u ms\n", before, at);
+    before = at;
+    player_toggle_pause(p);
+    WAIT_FOR(p, playing(p), SLOW);
+    at = now_pos(p);
+    CHECK(playing(p) && at >= before);
+    if (at < before) fprintf(stderr, "paused seek, then Play: %u -> %u ms\n", before, at);
+
+    /* a long file, cued where it was left, taken back to its start: Play
+     * starts it there (not at the place the library remembers) */
+    player_play(p, &tr.ids[1], 1, 0);
+    WAIT_FOR(p, playing(p), SLOW);
+    player_seek_by(p, 5 * 60 * 1000);
+    WAIT_FOR(p, now_pos(p) >= 5 * 60 * 1000, SLOW);
+    player_pause(p, 1);
+    WAIT_FOR(p, 0, 200);
+    CHECK(player_save(p, queue) == 0);
+    player_free(p);
+    engine_stop(eng);
+    p = player_new(lib, eng);
+    CHECK(player_restore(p, queue) == 0 && cur_id(p) == tr.ids[1] && !playing(p) && now_pos(p) >= 5 * 60 * 1000);
+    player_seek_by(p, -10 * 60 * 1000);
+    CHECK(now_pos(p) == 0 && !playing(p));
+    player_toggle_pause(p);
+    engine_status(eng, &st);
+    CHECK(st.starting ? st.start_ms == 0 : st.pos_ms < 4 * 60 * 1000);
+    WAIT_FOR(p, (engine_status(eng, &st), st.state == ENG_PLAYING && !st.starting), SLOW);
+    at = now_pos(p);
+    CHECK(playing(p) && at < 4 * 60 * 1000);
+    if (!(at < 4 * 60 * 1000)) fprintf(stderr, "long file back to its start, then Play: at %u ms\n", at);
+
+    player_free(p);
     engine_free(eng);
     library_list_free(&tr);
     library_close(lib);
@@ -467,6 +628,15 @@ static void put_pos(const char *queue, const char *text)
 }
 
 /* A small file's contents (NUL-ended; "" if it can't be read), and back. */
+/* (the writer let go 200 ms on, from another thread: a save meanwhile has to wait for it) */
+static void *writer_release_later(void *arg)
+{
+    (void)arg;
+    usleep(200000);
+    player_test_writer_hold(0);
+    return NULL;
+}
+
 static void slurp(const char *path, char *buf, size_t cap)
 {
     FILE *f = fopen(path, "r");
@@ -836,6 +1006,122 @@ static void test_warm_next(const char *dir)
     library_close(lib);
 }
 
+/* A queue saved against one library, then the library rebuilt (set aside as
+ * damaged, or library.db deleted) with a song added that sorts first: the new
+ * library numbers its songs from 1 again, so the saved ids name other songs.
+ * The queue isn't restored onto them. The same library, and a queue file from
+ * before the check was written, restore as before. */
+static void test_rebuilt_library(const char *dir)
+{
+    char music[300], path[400], db[300], bad[320], art[300], queue[300];
+    snprintf(music, sizeof music, "%s/rebuilt", dir);
+    snprintf(db, sizeof db, "%s/rebuilt.db", dir);
+    snprintf(bad, sizeof bad, "%s.bad", db);
+    snprintf(art, sizeof art, "%s/rebuilt-art", dir);
+    snprintf(queue, sizeof queue, "%s/rebuilt-queue.txt", dir);
+    mkdir(music, 0755);
+    snprintf(path, sizeof path, "%s/m.flac", music);
+    CHECK(write_flac(path, 1) == 0);
+    snprintf(path, sizeof path, "%s/z.flac", music);
+    CHECK(write_flac(path, 2) == 0);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 2);
+    lib_list_t l;
+    CHECK(library_list(lib, LIB_SONGS, 0, &l) == 2);
+    int64_t z = -1;
+    for (int i = 0; i < l.n; i++) {
+        lib_track_t t;
+        if (library_track(lib, l.ids[i], &t) == 0 && strstr(t.path, "z.flac")) z = l.ids[i];
+    }
+    library_list_free(&l);
+    CHECK(z > 0);
+    out_null_stats_t ns;
+    out_null_create(&g_inner, &ns);
+    engine_t *eng = engine_new(&g_inner);
+    player_t *p = player_new(lib, eng);
+    player_cue(p, &z, 1, 0);
+    CHECK(player_save(p, queue) == 0);
+    player_free(p);
+    /* the same library: restored */
+    p = player_new(lib, eng);
+    CHECK(player_restore(p, queue) == 0 && cur_id(p) == z);
+    player_free(p);
+    /* a queue file from before (no check line): restored as before */
+    char text[2000];
+    slurp(queue, text, sizeof text);
+    char *chk = strstr(text, "\ncheck ");
+    CHECK(chk != NULL);
+    if (chk) strcpy(chk, "\n");
+    spit(queue, text);
+    p = player_new(lib, eng);
+    CHECK(player_restore(p, queue) == 0 && cur_id(p) == z);
+    CHECK(player_save(p, queue) == 0);           /* (a restored queue is the file's: nothing written) */
+    player_free(p);
+    p = player_new(lib, eng);
+    player_cue(p, &z, 1, 0);
+    CHECK(player_save(p, queue) == 0);           /* (with its check again) */
+    player_free(p);
+    /* the song moved on a computer (into a folder): the scan keeps its id, and the
+     * queue saved before the move, its check naming the old path, restores onto it */
+    char moved[420];
+    snprintf(path, sizeof path, "%s/sub", music);
+    mkdir(path, 0755);
+    snprintf(moved, sizeof moved, "%s/sub/z.flac", music);
+    snprintf(path, sizeof path, "%s/z.flac", music);
+    CHECK(rename(path, moved) == 0);
+    CHECK(library_scan(lib, music, NULL, NULL) == 2);
+    p = player_new(lib, eng);
+    CHECK(player_restore(p, queue) == 0 && cur_id(p) == z);
+    {
+        player_now_t n;
+        player_now(p, &n);
+        CHECK(strstr(n.track.path, "/sub/z.flac") != NULL);
+    }
+    player_free(p);
+    library_close(lib);
+
+    /* made again with the same songs: the same ids name the same files, so
+     * only the library's identity tells (it was another library's queue,
+     * and its plays and places aren't this one's) */
+    char bad2[330];
+    snprintf(bad2, sizeof bad2, "%s.first", db);
+    CHECK(rename(db, bad2) == 0);
+    lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 2);
+    p = player_new(lib, eng);
+    CHECK(player_restore(p, queue) != 0);
+    player_free(p);
+    library_close(lib);
+    unlink(db);
+    char side[340];
+    snprintf(side, sizeof side, "%s-wal", db);
+    unlink(side);
+    snprintf(side, sizeof side, "%s-shm", db);
+    unlink(side);
+    CHECK(rename(bad2, db) == 0);
+    lib = library_open(db, art);                 /* (the first again: its queue restores) */
+    p = player_new(lib, eng);
+    CHECK(lib && player_restore(p, queue) == 0 && cur_id(p) == z);
+    player_free(p);
+    library_close(lib);
+
+    /* rebuilt: set aside, a song added, scanned again */
+    CHECK(rename(db, bad) == 0);
+    snprintf(path, sizeof path, "%s/a.flac", music);
+    CHECK(write_flac(path, 3) == 0);
+    lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 3);
+    p = player_new(lib, eng);
+    int r = player_restore(p, queue);
+    player_now_t n;
+    player_now(p, &n);
+    CHECK(r != 0 || strstr(n.track.path, "z.flac"));
+    if (r == 0 && !strstr(n.track.path, "z.flac")) fprintf(stderr, "rebuilt: restored onto %s\n", n.track.path);
+    player_free(p);
+    engine_free(eng);
+    library_close(lib);
+}
+
 /* The radio and the network (player_radio_net). The station's address is one
  * no decoder takes, so every connection fails at once, as with the network
  * gone. (Not an http one nothing answers at: where the build has FFmpeg, as
@@ -1083,13 +1369,16 @@ int main(void)
     test_engine_eq(dir);
     test_unplayable(dir);
     test_removed(dir);
+    test_queue_under_radio(dir);
     test_long_cued(dir);
+    test_seek_cued(dir);
     test_phantom_plays(dir);
     test_save_starting(dir);
     test_keys_while_starting(dir);
     test_empty_repeat(dir);
     test_plays_later(dir);
     test_warm_next(dir);
+    test_rebuilt_library(dir);
     char db[300], art[300], queue[300];
     snprintf(db, sizeof db, "%s/lib.db", dir);
     snprintf(art, sizeof art, "%s/art", dir);
@@ -1319,6 +1608,23 @@ int main(void)
     CHECK(player_queue_at(p, 1) == t[4]);
     player_queue_clear(p);
     CHECK(player_queue_len(p) == 0);
+    CHECK(player_next(p) == 0);                         /* the end: said so, nothing done */
+
+    /* Clear queue takes the songs already played too: Repeat all, and a
+     * shuffle's new round, brought them back */
+    player_play(p, t, N, 2);
+    player_set_repeat(p, REPEAT_ALL);
+    player_queue_clear(p);
+    CHECK(player_queue_len(p) == 0 && player_next(p) == 1 && cur_id(p) == t[2]);
+    player_set_shuffle(p, 1);
+    player_next(p);
+    CHECK(cur_id(p) == t[2]);
+    player_set_shuffle(p, 0);
+    /* Prev on the first song with Repeat all: its start, not the last song */
+    player_play(p, t, N, 0);
+    player_prev(p);
+    CHECK(cur_id(p) == t[0]);
+    player_set_repeat(p, REPEAT_OFF);
 
     /* Add to queue after Previous: right after the current song when nothing
      * queued by hand is still to come (it went to where the player had been,
@@ -1643,6 +1949,100 @@ int main(void)
         player_queue_clear(p);
         CHECK(player_save(p, queue) == 0 && stat(queue, &q1) == 0 && q1.st_mtime != q0.st_mtime);
     }
+    /* Every 10 s while playing (player_save_place): the queue's hash only when it
+     * was changed (QCHANGED), the place written on a thread of its own. Each kind
+     * of change is written at the next save, not only at the hash's once a minute;
+     * with none, queue.txt stays as it is and the record follows. */
+    {
+        char posf[340];
+        struct stat q0, q1;
+        struct timeval was[2] = {{1000000000, 0}, {1000000000, 0}};
+        unsigned ms = 0;
+        snprintf(posf, sizeof posf, "%s.pos", queue);
+        player_set_shuffle(p, 0);
+        player_set_repeat(p, REPEAT_OFF);
+        player_play(p, t, N, 0);
+        player_pause(p, 1);
+        CHECK(player_save(p, queue) == 0);
+        for (int k = 0; k < 8; k++) {             /* (more than HASH_EVERY saves: none rewrites it) */
+            CHECK(utimes(queue, was) == 0 && stat(queue, &q0) == 0);
+            CHECK(player_save_place(p, queue) == 0);
+            player_save_flush();
+            CHECK(stat(queue, &q1) == 0 && q1.st_mtime == q0.st_mtime && pos_record(queue, &ms) == t[0]);
+        }
+        player_next(p);                           /* (another track: its record, the queue as it was) */
+        WAIT_FOR(p, cur_id(p) == t[1], SLOW);
+        player_pause(p, 1);
+        CHECK(utimes(queue, was) == 0 && stat(queue, &q0) == 0);
+        CHECK(player_save_place(p, queue) == 0);
+        player_save_flush();
+        CHECK(stat(queue, &q1) == 0 && q1.st_mtime == q0.st_mtime && pos_record(queue, &ms) == t[1]);
+        static const char *const WHAT[] = {"repeat", "play next", "move", "remove", "shuffle", "clear", "a new queue"};
+        for (int c = 0; c < 7; c++) {
+            if (c == 2) CHECK(player_queue_len(p) >= 2);   /* (something to move) */
+            CHECK(player_save_place(p, queue) == 0);   /* (as saved: the place only) */
+            player_save_flush();
+            CHECK(utimes(queue, was) == 0 && stat(queue, &q0) == 0);
+            switch (c) {
+            case 0: player_set_repeat(p, REPEAT_ALL); break;
+            case 1: player_play_next(p, &t[5], 1); break;
+            case 2: player_queue_move(p, 0, 1); break;
+            case 3: player_queue_remove(p, 0); break;
+            case 4: player_set_shuffle(p, 1); break;   /* (on and off again would be the same queue: nothing to write) */
+            case 5: player_queue_clear(p); break;
+            case 6: player_play(p, t, N, 2); player_pause(p, 1); break;
+            }
+            CHECK(player_save_place(p, queue) == 0);
+            player_save_flush();
+            int rewritten = stat(queue, &q1) == 0 && q1.st_mtime != q0.st_mtime;
+            CHECK(rewritten);
+            if (!rewritten) fprintf(stderr, "queue: not written again after %s\n", WHAT[c]);
+        }
+        player_set_shuffle(p, 0);
+        player_set_repeat(p, REPEAT_OFF);
+        /* a new queue written by the writer's thread is the file a player writing it
+         * here writes (another player, the same queue, saved for the first time) */
+        char direct[400], text_a[4096], text_b[4096];
+        snprintf(direct, sizeof direct, "%s.direct", queue);
+        audio_output_t out3;
+        out_null_stats_t st3;
+        out_null_create(&out3, &st3);
+        engine_t *eng3 = engine_new(&out3);
+        player_t *q2 = player_new(lib, eng3);
+        player_play(p, t, N, 1);
+        player_play_next(p, &t[5], 1);
+        player_pause(p, 1);
+        player_play(q2, t, N, 1);
+        player_play_next(q2, &t[5], 1);
+        player_pause(q2, 1);
+        CHECK(player_save_place(p, queue) == 0);
+        player_save_flush();
+        CHECK(player_save(q2, direct) == 0);
+        slurp(queue, text_a, sizeof text_a);
+        slurp(direct, text_b, sizeof text_b);
+        char *pa = strstr(text_a, "\nctx"), *pb = strstr(text_b, "\nctx");   /* (from the songs on: the place may differ by a moment) */
+        CHECK(pa && pb && !strcmp(pa, pb) && !strncmp(text_a, "fathom-queue 1\nshuffle 0\nrepeat 0\npos 1", 38));
+        if (!pa || !pb || strcmp(pa, pb)) fprintf(stderr, "queue: written later\n%s\nwritten here\n%s\n", text_a, text_b);
+        unlink(direct);
+        char dpos[420];
+        snprintf(dpos, sizeof dpos, "%s.pos", direct);
+        unlink(dpos);
+        player_free(q2);
+        engine_free(eng3);
+        /* stopping waits for the writer: a new queue handed to it and held there, a save as
+         * when stopping returns only once that queue is on the card (it used to return at
+         * once, the queue "unchanged" as soon as it was handed over: a stop then lost it) */
+        player_play(p, t, N - 1, 2);              /* (a queue unlike the next block's, which writes its own whole) */
+        player_pause(p, 1);
+        player_test_writer_hold(1);
+        CHECK(player_save_place(p, queue) == 0);
+        pthread_t rel;
+        CHECK(pthread_create(&rel, NULL, writer_release_later, NULL) == 0);
+        CHECK(player_save(p, queue) == 0);
+        slurp(queue, text_a, sizeof text_a);
+        CHECK(strstr(text_a, "\npos 2\n") != NULL);
+        pthread_join(rel, NULL);
+    }
     /* The place in the queue is in the record too (fathom-pos ID MS POS
      * USER_END), so a track change writes 64 bytes in place, not queue.txt
      * again (600 KB for a shuffle of 50,000, at every track). */
@@ -1858,6 +2258,17 @@ int main(void)
         CHECK(library_playlist_remove(lib, pl, 2) == 0);      /* T1 T3 */
         CHECK(library_list(lib, LIB_PLAYLIST_TRACKS, pl, &items) == 2 && items.ids[0] == t[0] && items.ids[1] == t[2]);
         library_list_free(&items);
+        {   /* entries not in the library that it hasn't noted (just after the schema-11
+             * upgrade, before a scan): its file can't be written, so an edit is refused
+             * before it changes the rows (made, the next scan undid it) */
+            int64_t one[] = {t[1]};
+            CHECK(t_db_exec(db, "UPDATE playlists SET nmissing=1") == 0);
+            CHECK(library_playlist_add(lib, pl, one, 1) != 0 && library_playlist_remove(lib, pl, 0) != 0 &&
+                  library_playlist_move(lib, pl, 0, +1) != 0 && library_playlist_rename(lib, pl, "Other") != 0);
+            CHECK(library_list(lib, LIB_PLAYLIST_TRACKS, pl, &items) == 2 && items.ids[0] == t[0] && items.ids[1] == t[2]);
+            library_list_free(&items);
+            CHECK(t_db_exec(db, "UPDATE playlists SET nmissing=0") == 0);
+        }
         {   /* the query for its songs failing (no memory, a read error: here a column it
              * names is away for a moment) is not the list's end: the file was rewritten
              * with what had come, the header alone, and the next scan dropped the songs */
@@ -1880,14 +2291,48 @@ int main(void)
               access(plfile, F_OK) != 0);
         CHECK(m3u_read(renamed, &m) == 0 && !strcmp(m.name, "Late Night") && m.n == 2);
         m3u_free(&m);
+        {   /* an entry not in the library (a song moved, a folder not scanned yet): kept in the
+             * file when the list is changed on the player, not dropped */
+            FILE *af = fopen(renamed, "a");
+            CHECK(af != NULL);
+            if (af) { fputs("#EXTINF:12,Gone - Away\n/nowhere/gone.flac\n", af); fclose(af); }
+            CHECK(library_scan(lib, music, NULL, NULL) == N);   /* (read again: its size changed) */
+            CHECK(library_list(lib, LIB_PLAYLIST_TRACKS, pl, &items) == 2);
+            library_list_free(&items);
+            CHECK(library_playlist_move(lib, pl, 0, +1) == 0);    /* written again */
+            CHECK(m3u_read(renamed, &m) == 0 && m.n == 3 && m.paths && strstr(m.paths[2], "nowhere/gone.flac") &&
+                  m.infos[2] && !strcmp(m.infos[2], "Gone - Away"));
+            m3u_free(&m);
+            CHECK(library_playlist_move(lib, pl, 0, +1) == 0);    /* ...and again: once, not twice */
+            CHECK(m3u_read(renamed, &m) == 0 && m.n == 3);
+            m3u_free(&m);
+        }
         char nm[64];
         CHECK(library_playlist_name(lib, pl, nm, sizeof nm) == 0 && !strcmp(nm, "Late Night"));
         CHECK(library_playlist_delete(lib, pl) == 0 && access(renamed, F_OK) != 0);
     }
     library_list_free(&pls);
+    {
+        /* a new playlist's name: never one a playlist has (two made, the first deleted:
+         * "Playlist 2" again by the count, which the second still is) */
+        char nm[48];
+        library_playlist_new_name(lib, nm, sizeof nm);
+        int64_t a = library_playlist_create(lib, nm);
+        library_playlist_new_name(lib, nm, sizeof nm);
+        int64_t b = library_playlist_create(lib, nm);
+        CHECK(a > 0 && b > 0);
+        char na[48] = "", nb[48] = "";
+        library_playlist_name(lib, a, na, sizeof na);
+        library_playlist_name(lib, b, nb, sizeof nb);
+        CHECK(strcmp(na, nb) != 0);
+        CHECK(library_playlist_delete(lib, a) == 0);
+        library_playlist_new_name(lib, nm, sizeof nm);
+        CHECK(strcmp(nm, nb) != 0);
+        library_playlist_delete(lib, b);
+    }
 
     /* Menu > Shuffle on an album or an artist (player_shuffle_these): every
-     * song once, shuffle on; one album's songs mixed even when shuffle plays
+     * song once, the Shuffle setting as it was (off); one album's songs mixed even when shuffle plays
      * whole albums (an artist's albums stay whole then); these 0.3 s tracks are
      * all "interludes", so they play rather than nothing */
     player_set_shuffle(p, 0);
@@ -1895,7 +2340,7 @@ int main(void)
     player_set_shuffle_prefs(p, &sp);
     int in_order = 0;
     for (int k = 0; k < 8; k++) {
-        CHECK(player_shuffle_these(p, t, N, 1) == N && player_shuffle(p) && player_queue_len(p) == N - 1);
+        CHECK(player_shuffle_these(p, t, N, 1) == N && !player_shuffle(p) && player_queue_len(p) == N - 1);
         int64_t seq[N];
         seq[0] = cur_id(p);
         for (int i = 1; i < N; i++) seq[i] = player_queue_at(p, i - 1);
@@ -1918,7 +2363,7 @@ int main(void)
             player_shuffle_all(p);
             int64_t first = cur_id(p);
             CHECK(player_shuffle(p) && first > 0 && player_queue_len(p) == 0);     /* (the one song) */
-            player_tick(p);
+            tick_till_queued(p);                                                   /* (its worker's order) */
             CHECK(cur_id(p) == first && player_queue_len(p) == N - 1);
             int each = idx_of_id(t, N, first) >= 0;
             for (int i = 0; i < N - 1; i++) {
@@ -1948,8 +2393,12 @@ int main(void)
         player_set_shuffle_prefs(p, &all);
         player_shuffle_all(p);
         CHECK(cur_id(p) == t[0]);
-        player_tick(p);
+        tick_till_queued(p);
         CHECK(cur_id(p) == t[0] && player_queue_len(p) == N - 1 && player_queue_at(p, 0) == t[1]);
+        player_shuffle_all(p);                            /* a second before the first's order is taken: */
+        player_shuffle_all(p);                            /* (the first's worker dropped, its order unused) */
+        tick_till_queued(p);
+        CHECK(player_queue_len(p) == N - 1);
         player_test_shuffle_soon(0);
         player_shuffle_all(p);                            /* (a small library: all at once, as before) */
         CHECK(player_queue_len(p) == N - 1);

@@ -14,4 +14,23 @@ static inline int32_t pcm_sat32(int64_t v)
     return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v;
 }
 
+/* A left-justified 32-bit sample to 16 bits, rounded, with TPDF dither (two
+ * uniform values, +-1 step peak): the error is noise, not distortion that
+ * follows the music (cut off, a quiet passage turned down kept only its top
+ * few bits). A sample with nothing below its top 16 bits goes out as it is:
+ * 16-bit audio nothing has changed stays bit for bit. rng: a xorshift state
+ * of the caller's, not 0. */
+static inline int16_t pcm_to16_dither(int32_t x, uint32_t *rng)
+{
+    if (!(x & 0xffff)) return (int16_t)(x >> 16);
+    uint32_t r = *rng;
+    r ^= r << 13;
+    r ^= r >> 17;
+    r ^= r << 5;
+    *rng = r;
+    int32_t d = (int32_t)(r & 0xffff) - (int32_t)(r >> 16);    /* (-65536, 65536): +-1 step of 16 bits */
+    int64_t v = ((int64_t)x + d + 0x8000) >> 16;
+    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+
 #endif

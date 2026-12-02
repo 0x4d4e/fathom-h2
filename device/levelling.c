@@ -19,10 +19,12 @@ static int rg_measure(const char *path, lib_rg_t *rg)
     decoder_t *d = decoder_open(path, &f);
     if (!d) return -1;
     loudness_t *l = loudness_new(f.rate, f.channels);
-    if (!l) { decoder_close(d); return -1; }
-    static int32_t buf[4096 * 2];
+    /* (32 KB, for this song only: not kept between levelling runs) */
+    int32_t *buf = l ? malloc(4096 * 2 * sizeof *buf) : NULL;
+    if (!buf) { loudness_free(l); decoder_close(d); return -1; }
     long n;
     while (!g_rg_stop && (n = decoder_read(d, buf, 4096)) > 0) loudness_add(l, buf, n);
+    free(buf);
     double lufs = loudness_lufs(l);
     rg->track_peak = (float)loudness_peak(l);
     loudness_free(l);

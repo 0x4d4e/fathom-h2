@@ -1,0 +1,28 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] mmc: jz4740: wait for the interrupt instead of spinning
+
+After starting a transfer (DMA) and after a stop command, the interrupt
+thread polled the controller's status up to 2,048 times before enabling the
+interrupt. Each poll is an uncached register read, so the loop spins for
+about 300 us, and a 4 KB read from an SD card takes about 1 ms: the loop
+nearly always ran out, then waited for the interrupt anyway. On the H2
+(X1000, one core) a card read kept the CPU busy almost the whole time: over
+2,000 random 4 KB reads, 79 % of the CPU's ticks were kernel time and it
+never went idle; the interrupt thread alone used about 360 us a read. That
+CPU is what the player's decoder, the screen and a library scan wait for
+while the card works.
+
+Poll 32 times (a transfer that is already done is still finished without an
+interrupt), then wait for the interrupt.
+---
+--- a/drivers/mmc/host/jz4740_mmc.c
++++ b/drivers/mmc/host/jz4740_mmc.c
+@@ -491,7 +491,7 @@
+ static unsigned int jz4740_mmc_poll_irq(struct jz4740_mmc_host *host,
+ 	unsigned int irq)
+ {
+-	unsigned int timeout = 0x800;
++	unsigned int timeout = 0x20;
+ 	uint32_t status;
+ 
+ 	do {

@@ -43,6 +43,8 @@ decoder_t *decoder_open_ex(const char *path, audio_format_t *fmt, const volatile
 decoder_t *decoder_open_flags(const char *path, audio_format_t *fmt, unsigned flags);
 /* (tests: every decoder_open_flags takes this long first, as a file slow to open does; 0: none) */
 void decoder_test_open_delay(int ms);
+/* (tests: every decoder_seek takes this long first, as an MP3 without an index can; 0: none) */
+void decoder_test_seek_delay(int ms);
 /* A mono file or stream is given as two equal channels (fmt.channels says 2).
  * Up to max_frames frames into out (max_frames * channels samples).
  * Returns frames decoded, 0 at end of stream, -1 on error. */
@@ -53,6 +55,8 @@ int  decoder_seek(decoder_t *d, uint64_t frame);
  * playing), d carries on into it, with no reopening or seeking. 0 (and *fmt
  * the new track's), or -1 with d unchanged. */
 int  decoder_continue(decoder_t *d, const char *path, audio_format_t *fmt);
+/* 1 when decoder_continue(d, path, ...) would carry on (nothing changed; d may be NULL) */
+int  decoder_continues(const decoder_t *d, const char *path);
 void decoder_close(decoder_t *d);
 
 /* Gapless: the track queued to follow d (NULL: none), told before each read.

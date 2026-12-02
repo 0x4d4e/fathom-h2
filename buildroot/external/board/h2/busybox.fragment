@@ -11,8 +11,9 @@ CONFIG_CHPASSWD=y
 CONFIG_FEATURE_DEFAULT_PASSWD_ALGO="sha512"
 # Repeated lines are dropped from the RAM log (syslogd -D, /etc/default/syslogd)
 CONFIG_FEATURE_SYSLOGD_DUP=y
-# Fathom: the kernel's uevents, for the card taken out and put back (S10sdcard)
-CONFIG_UEVENT=y
+# The kernel's uevents, for the card taken out and put back, are read by
+# fathom-usbrole (device/usbrole.c): busybox's uevent applet isn't used
+# CONFIG_UEVENT is not set
 
 # busybox lives in the initramfs, so all of it is RAM all the time. Left out:
 # what the H2 has no use for. Kept: everything Fathom's scripts, Buildroot's

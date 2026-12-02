@@ -22,13 +22,13 @@ int main(void)
     CHECK(wifictry_from_ies("07015a", cc) == 0);                          /* (one byte: not a country) */
     CHECK(wifictry_from_ies("07064445200101\n", cc) == 1 && !strcmp(cc, "DE"));
 
-    /* the vote: the only country heard, one router enough; of several, two votes at least
-     * and more than any other */
+    /* the vote: two votes at least and more than any other: the one joined (3), or two
+     * routers that agree; never one stranger alone */
     wifictry_t t;
     wifictry_init(&t);
     CHECK(wifictry_pick(&t) == NULL);
     wifictry_vote(&t, "US", 1);
-    CHECK(wifictry_pick(&t) && !strcmp(wifictry_pick(&t), "US"));       /* (one router, no other country) */
+    CHECK(wifictry_pick(&t) == NULL);                                    /* (one neighbour's router: not enough) */
     wifictry_vote(&t, "CA", 1);
     CHECK(wifictry_pick(&t) == NULL);                                    /* (one each: neither) */
     wifictry_vote(&t, "US", 1);

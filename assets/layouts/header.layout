@@ -1,0 +1,42 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+;
+; Fathom's own header: the 320 x 28 px at the top of every screen. A theme
+; with no header.layout of its own gets this one. Copy it into your theme's
+; folder to start from it (THEMES.md, "Layouts").
+
+[layout]
+format = 1
+
+; nothing of its own behind it: the screen's background shows
+[screen]
+bg = none
+
+; The screen's name, in the middle of the header's height. It ends before the
+; icons, and a long one scrolls.
+[text title]
+x = 12
+y = 0
+h = 28
+valign = middle
+text = {screen}
+font = head
+color = text
+overflow = scroll
+ends_before = status
+
+[text battery]
+right = 12
+y = 0
+h = 28
+valign = middle
+text = {battery}
+font = meta
+color = battery
+
+; What plays, shuffle, repeat, Bluetooth, Wi-Fi, charging: those that are on,
+; from the right, just left of the battery
+[icons status]
+y = 4
+h = 20
+left_of = battery

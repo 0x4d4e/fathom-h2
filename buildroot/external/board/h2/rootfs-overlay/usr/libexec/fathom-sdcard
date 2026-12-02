@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms under GPLv3 section 7: see LICENSE.
 #
-# The microSD card taken out and put back while the H2 runs. busybox's uevent
-# (S10sdcard) runs this for every kernel uevent, one at a time, with the
-# event's fields in the environment; only the card's disk on MSC0 matters:
+# The microSD card taken out and put back while the H2 runs. fathom-usbrole
+# (S45usbrole; device/usbrole.c) runs this for each kernel uevent of a disk
+# (SUBSYSTEM=block, DEVTYPE=disk), one at a time, with the event's fields in
+# the environment, as busybox's uevent did for every event; only the card's
+# disk on MSC0 matters:
 #
 #   remove   everything that runs from the card stops (the player, Bluetooth,
 #            Wi-Fi, the network drive), the card is unmounted (lazily: what

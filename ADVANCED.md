@@ -40,6 +40,11 @@ start twice in a row, the bootloader goes back to the one before by itself, and 
 says so. Fathom itself stays at the new version, and the next update brings a new system
 again.
 
+Updates also keep the player they replace, as `fathom/bin/fathom-player.prev`. If the new
+player stops within seconds of starting three times running, the H2 puts that one back and
+says so; the new one's log is in `fathom/player-crash.log`. It doesn't go back once the new
+player has begun bringing the library up to date, as the one before couldn't read it.
+
 ## If an update doesn't start
 
 With a bootloader older than 0.9.0's, put the card in a computer and rename `uImage.prev`

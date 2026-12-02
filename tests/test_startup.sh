@@ -10,7 +10,12 @@
 #               the same with no player (and the card-out screen), or with
 #               autostart off; at stop, the
 #               player's exit looked for 10 times a second, and how long it
-#               took said (on the card when it was long, or it was killed)
+#               took said (on the card when it was long, or it was killed);
+#               its loop only waits for the player (the logs are the
+#               player's to cut while it runs), and cuts them at each exit;
+#               an update's new player that can't start (fathom/player-new)
+#               replaced by the one before, unless it has begun bringing the
+#               library up to date
 #   sh tests/test_startup.sh           (under dash too, when there is one)
 set -u
 . "$(dirname "$0")/lib.sh"
@@ -21,8 +26,8 @@ rooted $SRC/etc/init.d/S90fathom $T/S90fathom
 rooted $SRC/usr/lib/fathom/card.sh $R/usr/lib/fathom/card.sh
 
 # sleep: counted by how long was asked for; short ones pass at once (really
-# 0.05 s each while st/hold is there), long ones (the 10 minutes between two
-# looks at the logs) stay until they're killed. st/at.S.N (a script) runs after the
+# 0.05 s each while st/hold is there), long ones (the half minute after a
+# player that can't start) stay until they're killed. st/at.S.N (a script) runs after the
 # Nth sleep of S seconds. While st/clock is there, the clock (/proc/uptime)
 # moves on by what was asked, and each really takes 0.02 s.
 cat > $T/bin/sleep <<X
@@ -49,7 +54,19 @@ cat > $T/bin/pidof <<X
 #!/bin/sh
 p=\$(cat $T/st/player.pid 2>/dev/null) && kill -0 "\$p" 2>/dev/null && echo "\$p"
 X
-printf '#!/bin/sh\necho "$*" >> %s/st/daemons\n' $T > $T/bin/start-stop-daemon
+# start-stop-daemon: noted; what it starts with a pid file (-p FILE: fathom-cardout) stands
+# for it, a process whose pid goes in FILE (all of them in st/bg.pids, killed by fresh)
+cat > $T/bin/start-stop-daemon <<X
+#!/bin/sh
+echo "\$*" >> $T/st/daemons
+pf=; prev=
+for a in "\$@"; do [ "\$prev" = -p ] && pf=\$a; prev=\$a; done
+if [ -n "\$pf" ]; then
+    $SLEEP 60 < /dev/null > /dev/null 2>&1 &
+    echo \$! > "\$pf"; echo \$! >> $T/st/bg.pids
+fi
+X
+printf '#!/bin/sh\necho poweroff >> %s/st/poweroff\n' $T > $T/bin/poweroff
 printf '#!/bin/sh\necho sync >> %s/st/syncs\n' $T > $T/bin/sync
 chmod +x $T/bin/*
 export PATH=$T/bin:$PATH
@@ -86,6 +103,7 @@ LOG=$R/tmp/fathom-player.log
 STOPLOG=$R/mnt/sd/fathom/player-stop.log
 fresh() {
     [ -f $PIDF ] && $SH $T/S90fathom stop > /dev/null 2>&1
+    [ -f $T/st/bg.pids ] && kill $(cat $T/st/bg.pids) 2>/dev/null
     rm -rf $R/sys $R/tmp $R/var $R/mnt $R/proc $T/st
     mkdir -p $T/st $R/sys/class/net $R/tmp $R/var/run $R/mnt/sd/fathom $R/proc
     echo "100.00 90.00" > $R/proc/uptime
@@ -188,7 +206,7 @@ check "stop with no player: nothing done" '[ $rc -eq 0 ] && [ ! -e $LOG ]'
 runs() { count $T/st/player.runs; }
 exits() { echo "$1" > $T/st/player.exit; until_ "[ \$(runs) -eq $2 ]"; }
 # 12. The player gone after a long run (a crash, Reset all settings): started again at once.
-# (Its exit is seen at once: the 10 minutes between two looks at the logs, 30 s here, aren't sat out.)
+# (Its exit is seen at once: the loop only waits for it.)
 fresh; player; started
 echo "150.00 90.00" > $R/proc/uptime
 exits 0 2
@@ -199,21 +217,25 @@ check "after a short run: 2 s first" '[ $(runs) -eq 3 ] && [ $(count $T/st/sleep
 # 14. USB drive mode asked for (42): the card lent, then the player again, with no wait
 exits 42 4
 check "exit 42: fathom-usbdisk run, then the player, with no wait" '[ $(runs) -eq 4 ] && [ $(count $T/st/usbdisk) -eq 1 ] && [ $(count $T/st/sleeps.2) -eq 1 ] && ! grep -q "exited (42)" $LOG'
-# 15. The loop that looks at the logs: one for each run, gone with its player
-until_ '[ $(count $T/st/long.pids) -eq 4 ]'
-check "one look-at-the-logs loop per run, the earlier ones gone" \
-    '[ $(count $T/st/long.pids) -eq 4 ] && ! kill -0 $(sed -n 1p $T/st/long.pids) 2>/dev/null && ! kill -0 $(sed -n 3p $T/st/long.pids) 2>/dev/null && kill -0 $(sed -n 4p $T/st/long.pids) && kill -0 $(cat $R/var/run/fathom-trim.pid)'
-t=$(cat $R/var/run/fathom-trim.pid)
+# 15. One shell beside the player, no more: no loop of its own looking at the logs, no sleep
+check "the restart loop's one child is the player: no loop or sleep beside it" \
+    '[ "$(ps -A -o ppid= -o pid= | awk -v l=$(cat $PIDF) '"'"'$1 == l { print $2 }'"'"')" = "$(cat $T/st/player.pid)" ] && [ ! -f $T/st/long.pids ] && [ ! -e $R/var/run/fathom-trim.pid ]'
 $SH $T/S90fathom stop
-until_ '! kill -0 $t 2>/dev/null'
-check "stop: that loop and its sleep gone too" '! kill -0 $t 2>/dev/null && ! kill -0 $(sed -n 4p $T/st/long.pids) 2>/dev/null && [ -z "$(ls $R/var/run)" ]'
+check "stop: the loop gone, nothing left in /var/run" '[ -z "$(ls $R/var/run)" ]'
 
-# 16. Ten minutes on: a log over 256 KB keeps its last 128 KB, and the looking goes on
-fresh; player; touch $T/st/minute
-head -c 300000 /dev/zero | tr '\0' 'x' > $R/tmp/other.log
+# 16. At the player's exit: a log over its cap keeps its last half (the player's: 128 KB, 64 kept;
+# the others: 32 KB, 16 kept)
+fresh; player
+head -c 40000 /dev/zero | tr '\0' 'x' > $R/tmp/other.log
+head -c 30000 /dev/zero | tr '\0' 'x' > $R/tmp/small.log
 started
-until_ '[ $(wc -c < $R/tmp/other.log) -eq 131072 ] && [ $(count $T/st/sleeps.600) -eq 2 ]'
-check "a big log cut to its last 128 KB after 10 minutes" '[ $(wc -c < $R/tmp/other.log) -eq 131072 ] && [ ! -e $R/tmp/other.log.cut ] && [ $(count $T/st/sleeps.600) -eq 2 ]'
+head -c 140000 /dev/zero | tr '\0' 'y' >> $LOG
+echo "150.00 90.00" > $R/proc/uptime
+exits 0 2
+until_ '[ $(wc -c < $R/tmp/other.log) -eq 16384 ]'
+check "a log over 32 KB cut to its last 16 KB when the player exits" '[ $(wc -c < $R/tmp/other.log) -eq 16384 ] && [ ! -e $R/tmp/other.log.cut ]'
+check "...one under it left alone" '[ $(wc -c < $R/tmp/small.log) -eq 30000 ]'
+check "...and the player's own to its last 64 KB" '[ $(wc -c < $LOG) -le 65536 ] && [ $(wc -c < $LOG) -gt 60000 ] && [ ! -e $LOG.cut ]'
 
 # 17. A player that can't start (gone within 20 s, five times running): its log kept on the card, then tried every half minute
 fresh; player; started
@@ -221,6 +243,81 @@ for n in 2 3 4 5; do exits 1 $n; done
 echo 1 > $T/st/player.exit
 until_ '[ -f $T/st/sleeps.28 ]'
 check "five quick exits: the log kept on the card, and a longer wait" 'grep -q "exited (1)" $R/mnt/sd/fathom/player-crash.log && [ $(count $T/st/sleeps.28) -eq 1 ] && [ $(count $T/st/sleeps.2) -eq 4 ] && [ $(runs) -eq 5 ]'
+CO=$R/var/run/fathom-cardout.pid
+check "...the card-out screen meanwhile (Power held switches off there), the card not marked out" \
+    'grep -q "fathom-cardout" $T/st/daemons && kill -0 "$(cat $CO)" 2>/dev/null && [ ! -e $R/var/run/fathom-card-out ]'
+co=$(cat $CO 2>/dev/null)
+$SH $T/S90fathom stop
+check "stop during the wait: the card-out screen gone with the loop" '! kill -0 "$co" 2>/dev/null && [ ! -e $CO ] && [ -z "$(ls $R/var/run)" ]'
+
+# 18. The wait over: the card-out screen gone before the next try (the player needs the screen)
+fresh; player; started
+for n in 2 3 4 5; do exits 1 $n; done
+touch $T/st/minute
+exits 1 6
+check "after the wait: the card-out screen gone, then the next try" \
+    '[ $(runs) -eq 6 ] && [ $(count $T/st/daemons) -eq 1 ] && ! kill -0 "$(head -n 1 $T/st/bg.pids)" 2>/dev/null && [ ! -e $CO ]'
+check "...and nothing switched off on USB power" '[ ! -f $T/st/poweroff ]'
+
+# 19. On battery, 10 minutes of tries (20 waits): switched off, as the card-out screen does by itself
+fresh; player; mkdir -p $R/sys/class/power_supply/battery; echo 0 > $R/sys/class/power_supply/battery/online
+started
+for n in $(seq 2 25); do [ $n -ge 6 ] && touch $T/st/minute; exits 1 $n; done
+touch $T/st/minute
+echo 1 > $T/st/player.exit
+until_ '[ -f $T/st/poweroff ]'
+check "on battery, 10 minutes of tries: switched off" '[ -f $T/st/poweroff ] && [ $(runs) -eq 25 ] && [ ! -e $CO ]'
+
+# --- an update's new player that can't start (fathom/player-new) ---
+# The one before: the same stand-in, saying "old" where the new one says "run"
+# (not executable: the card's mount says that; S90fathom makes it so anyway)
+MARK=$R/mnt/sd/fathom/player-new
+FELL=$R/mnt/sd/fathom/player-fell-back
+previous() { sed 's/echo run >>/echo old >>/' $PLAYER > $PLAYER.prev; }
+last_run() { tail -n 1 $T/st/player.runs; }
+# 20. Gone quickly three times with the mark there: the one before put back, and it starts
+fresh; player; previous; printf 'fathom-h2-0.26.0\n' > $MARK
+started
+exits 1 2; exits 1 3
+check "two quick exits of a new player: still the new one" '[ -f $PLAYER.prev ] && [ -f $MARK ] && [ "$(last_run)" = run ]'
+exits 1 4
+check "the third: the one before put back, and started" '[ "$(last_run)" = old ] && grep -q "echo old" $PLAYER && [ -x $PLAYER ] && [ ! -e $PLAYER.prev ]'
+check "...the mark left for it to say so, the release's name in it" '[ ! -e $MARK ] && [ "$(cat $FELL)" = fathom-h2-0.26.0 ]'
+check "...said in the log, and the new one's log kept on the card" \
+    'grep -q "^fathom: the new player can.t start: the one before put back$" $LOG && grep -q "exited (1)" $R/mnt/sd/fathom/player-crash.log && grep -q "put back" $R/mnt/sd/fathom/player-crash.log'
+exits 1 5; exits 1 6
+check "...its own quick exits counted afresh (no half-minute wait after two)" '[ ! -f $T/st/sleeps.28 ] && [ $(count $T/st/sleeps.2) -eq 5 ]'
+$SH $T/S90fathom stop
+# 21. The new player has begun bringing the library up to date: never the one before (it can't read it)
+fresh; player; previous; printf 'fathom-h2-0.26.0\nlibrary\n' > $MARK
+started
+for n in 2 3 4 5; do exits 1 $n; done
+check "a new player that upgraded the library: kept, however often it exits" \
+    '[ "$(last_run)" = run ] && [ -f $PLAYER.prev ] && [ -f $MARK ] && [ ! -e $FELL ] && ! grep -q "echo old" $PLAYER'
+check "...said once in the log" '[ $(grep -c "begun bringing the library up to date" $LOG) -eq 1 ]'
+$SH $T/S90fathom stop
+# 22. No mark (the new player reached its main loop once): a player that can't start is left as it is
+fresh; player; previous
+started
+for n in 2 3 4 5; do exits 1 $n; done
+check "no mark: the one before never put back" '[ "$(last_run)" = run ] && [ -f $PLAYER.prev ] && [ ! -e $FELL ]'
+$SH $T/S90fathom stop
+# 23. The mark, but no player kept (an install by hand): nothing to put back, the tries go on
+fresh; player; printf 'x\n' > $MARK
+started
+for n in 2 3 4 5; do exits 1 $n; done
+check "the mark with no player kept: the tries go on as before" '[ "$(last_run)" = run ] && [ -f $MARK ] && [ ! -e $FELL ] && [ $(runs) -eq 5 ]'
+$SH $T/S90fathom stop
+# 24. Long runs between: not quick three times running, nothing put back
+fresh; player; previous; printf 'fathom-h2-0.26.0\n' > $MARK
+started
+exits 1 2; exits 1 3
+echo "150.00 90.00" > $R/proc/uptime
+exits 1 4
+echo "300.00 90.00" > $R/proc/uptime
+exits 1 5
+check "a long run between quick exits: the new player kept" '[ "$(last_run)" = run ] && [ -f $PLAYER.prev ] && [ -f $MARK ]'
+$SH $T/S90fathom stop
 
 fresh
 done

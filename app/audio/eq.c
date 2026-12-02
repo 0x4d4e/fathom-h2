@@ -25,6 +25,7 @@
 
 typedef struct {
     int32_t b0, b1, b2, a1, a2;
+    int sh;                                  /* b0..b2 stored over 2^sh (see eq_create) */
 } coef_t;
 
 typedef struct {
@@ -175,7 +176,15 @@ eq_t *eq_create(const eq_profile_t *p, unsigned rate, int channels)
         if (!usable(&p->band[i], rate) || p->band[i].gain_db == 0) continue;
         double c[5];
         design(&p->band[i], rate, c);
-        e->c[e->n++] = (coef_t){q28(c[0]), q28(c[1]), q28(c[2]), q28(c[3]), q28(c[4])};
+        /* A big boost's numerator passes what Q4.28 holds (8): a high shelf's
+         * b1 is about -2A^2, past it from about +15 dB (it was clipped there,
+         * and a +16 dB shelf at 192 kHz gave +8.3 dB instead of +12.7). Such a
+         * band's b0..b2 are kept over a power of two, and its sum shifted back
+         * up (eq_run). (a1, a2 fit: |a1| < 2, |a2| < 1 for a stable filter.) */
+        int sh = 0;
+        while (sh < 8 && (fabs(c[0]) >= 7.99 * (1 << sh) || fabs(c[1]) >= 7.99 * (1 << sh) || fabs(c[2]) >= 7.99 * (1 << sh)))
+            sh++;
+        e->c[e->n++] = (coef_t){q28(c[0] / (1 << sh)), q28(c[1] / (1 << sh)), q28(c[2] / (1 << sh)), q28(c[3]), q28(c[4]), sh};
     }
     return e;
 }
@@ -196,6 +205,24 @@ void eq_run(eq_t *e, int32_t *s, long frames)
         for (int b = 0; b < e->n; b++) {
             const coef_t k = e->c[b];
             state_t st = e->s[b][c];
+            if (k.sh) {
+                /* (a big boost, its b0..b2 over 2^sh: the sum is the result's over 2^sh,
+                 * the feedback's terms brought to that scale; then back up, its
+                 * remainder fed back as below) */
+                const int frac = FRAC - k.sh;
+                for (long i = 0; i < frames; i++) {
+                    int32_t in = x[i * ch];
+                    int64_t acc = (int64_t)k.b0 * in + (int64_t)k.b1 * st.x1 + (int64_t)k.b2 * st.x2
+                                - (((int64_t)k.a1 * st.y1 + (int64_t)k.a2 * st.y2) >> k.sh) + st.err;
+                    int32_t out = pcm_sat32(acc >> frac);
+                    st.err = acc & ((1LL << frac) - 1);
+                    st.x2 = st.x1; st.x1 = in;
+                    st.y2 = st.y1; st.y1 = out;
+                    x[i * ch] = out;
+                }
+                e->s[b][c] = st;
+                continue;
+            }
             for (long i = 0; i < frames; i++) {
                 int32_t in = x[i * ch], out;
 #if defined(__mips__) && !defined(__mips64)

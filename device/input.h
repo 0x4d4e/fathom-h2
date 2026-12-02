@@ -38,6 +38,8 @@ int  input_pollfds(struct pollfd *fds, int max);
  * Returns 1 and fills *ev while there are events to deliver. */
 int  input_next(input_event_t *ev, uint32_t now_ms);
 /* Milliseconds until a pending long-press or key repeat fires (or -1). */
+/* Events read and not yet taken by input_next: the main loop must not sleep on them */
+int  input_pending(void);
 int  input_timeout(uint32_t now_ms);
 
 #endif

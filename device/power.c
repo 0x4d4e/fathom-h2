@@ -25,13 +25,23 @@ int hook_battery_report(batrep_t *rep, int days)
 }
 
 
-/* What a stop or a restart leaves on the card: the battery's log closed, the
- * clock, the settings and the queue. */
-void save_state(void)
+/* What any stop leaves on the card, the same for all of them (power-off,
+ * an update's or Uninstall's restart, init's stop, USB drive mode, a stop
+ * before the player was up): the battery's log (closed when the H2 switches
+ * off; written out when it stays on), the clock, the settings, where a
+ * podcast episode was left, and the queue. Each was spelled out where it
+ * stopped, a little differently: power-off left the episode's place out,
+ * and the early stops the queue. (Before the player is up there's no player
+ * and no log, and the UI has nothing to save.) */
+void save_state(int switching_off)
 {
-    batlog_end();
+    if (switching_off) batlog_end();
+    else if (g_batlog_on) batlog_flush(&g_batlog);
     clock_save();
+    clock_mark(1);                           /* (the same time in both: a clock set back stays back) */
     settings_save();
+    ui_save_state();
+    if (g_player) player_settle(g_player);   /* (a Shuffle all's whole order, not the queue of one) */
     queue_save();
 }
 
@@ -51,7 +61,7 @@ void power_off(const char *why)
     screen_set(1);                     /* the message must be visible */
     ui_toast(why, 5000);
     lv_refr_now(NULL);                 /* ...and at once: the saves below write to the card, and Power is still held */
-    save_state();
+    save_state(1);
     if (system("/sbin/poweroff") != 0) {
         fprintf(stderr, "poweroff failed\n");
         g_powering_off = 0;            /* (asked again later, as before) */
@@ -110,7 +120,7 @@ void hook_battery_info(char *out, size_t cap)
 {
     char pct[16], n[16];
     if (g_bat_pct < 0) { snprintf(out, cap, "-"); return; }
-    snprintf(pct, sizeof pct, "%d %%", g_bat_pct);
+    snprintf(pct, sizeof pct, "%d%%", g_bat_pct);
     if (g_charging) { tr_fill(out, cap, g_bat_pct >= 100 ? "%s, full" : "%s, charging", pct, NULL); return; }
     long s = battery_left_s();
     if (s < 0) { snprintf(out, cap, "%s", pct); return; }

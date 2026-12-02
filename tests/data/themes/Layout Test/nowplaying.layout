@@ -1,0 +1,122 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Now Playing with the cover on the right and smaller, the texts on the left,
+; big times, and a line of the queue's place: every kind of element once.
+; Its pictures: tests/data/themes/make_pictures.py.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+image = back.png
+
+[box panel]
+x = 0
+y = 0
+w = 320
+h = 118
+bg = surface
+opacity = 60
+
+[cover art]
+right = 12
+y = 11
+size = 96
+radius = 6
+shadow = none
+
+[text title]
+x = 12
+y = 10
+w = 190
+lines = 2
+text = {title}
+font = title
+
+[text by]
+x = 12
+y = 68
+w = 190
+text = {artist}
+font = body
+color = signal
+overflow = scroll
+
+[text album]
+x = 12
+y = 94
+w = 190
+text = {album}
+font = meta
+color = text_muted
+overflow = scroll
+
+[text position]
+x = 12
+y = 124
+text = {position}
+font = 34
+color = text
+color.scrubbing = signal
+
+[text length]
+right = 12
+y = 136
+text = {remaining}
+font = body
+color = text_muted
+when = !radio
+
+[text live]
+right = 12
+y = 136
+text = {state}
+font = body
+color = signal
+when = radio
+
+[progress bar]
+x = 12
+y = 170
+w = 296
+h = 4
+style = bar
+radius = 2
+knob = knob.png
+
+[text format]
+x = 12
+y = 184
+h = 20
+pad = 6
+valign = caps
+text = {codec} {rate} kHz
+font = meta
+color = select_fg
+bg = select_bg
+radius = pill
+when = !radio
+
+[text queue]
+right = 12
+y = 186
+text = {queue}
+font = meta
+color = text_muted
+
+; a dot that changes its picture with the state
+[image dot]
+x = 150
+y = 189
+file = dot-play.png
+file.paused = dot-pause.png
+when = active
+
+[text paused]
+x = 168
+y = 186
+w = 80
+text = {state}
+font = meta
+color = info
+when = paused

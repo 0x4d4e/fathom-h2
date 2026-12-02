@@ -31,8 +31,9 @@ lock in an agent session).
 sh /mnt/sd/fathom/test/backlight/bl-compare.sh list
 sh /mnt/sd/fathom/test/backlight/bl-compare.sh 20k        # 20 kHz, the player's brightness
 sh /mnt/sd/fathom/test/backlight/bl-compare.sh 10k 0.5    # 10 kHz at half the duty
+sh /mnt/sd/fathom/test/backlight/bl-compare.sh 100k 1.5  # 100 kHz at one and a half times the duty
 sh /mnt/sd/fathom/test/backlight/bl-compare.sh tour 20    # each in turn, 20 s each
-sh /mnt/sd/fathom/test/backlight/bl-compare.sh off        # the kernel's own (20 us, 50 kHz)
+sh /mnt/sd/fathom/test/backlight/bl-compare.sh off        # the kernel's own (5 us, 200 kHz)
 ```
 
 The setting follows Menu + wheel, dimming and screen off; a reboot ends it.
@@ -59,3 +60,26 @@ The setting follows Menu + wheel, dimming and screen off; a reboot ends it.
   VBAT 4.29 V; USB input limit (reg 0x16) 500 mA; charge current (0x62)
   100 mA with termination (0x63) at 125 mA; DCDCs not forced to PWM (0x81 =
   0). Nothing changed in 60 s of samples (14/s). On battery VSYS is VBAT.
+
+## Findings (2026-11-27): 200 kHz
+
+The flicker showed again on white themes at levels 1-2 of 16, plugged into the
+Mac. The owner compared by eye at level 1: 200 kHz the best, then 100, then 50
+(the kernel's since 0.13.0), 33 the worst. What causes it:
+
+- On a plain charger at 50 kHz, level 1, full battery: no flicker. So it is
+  not the H2's power path or the charger's state at full: it comes with a
+  computer's USB port.
+- On the Mac with the gadget unbound (`echo "" > .../usb_gadget/fathom/UDC`:
+  no data link, the Mac still powering): still there, and visibly worse with
+  the link up. The link is nearly idle (about 5 interrupts a second, 2
+  packets in 10 s), so it is not traffic; the controller being on in
+  high-speed mode is the guess, not checked.
+- Nothing for software to remove at the source, then: the frequency is the
+  remedy. The kernel's period went to 5 us (200 kHz): 505 counts of PCLK, a
+  level's duty the same fraction as before (level 1: 104 counts, 20.6 %).
+  Tried first on the owner's H2 with `pwm_bl.period_ns=5000` in
+  `linux_cmdline.txt` (199.6 kHz measured after a restart).
+- Not measured: what it costs the battery (expected next to nothing: the
+  signal only runs with the screen lit), and whether a level looks dimmer
+  than at 50 kHz.

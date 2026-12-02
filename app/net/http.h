@@ -58,6 +58,18 @@ int http_too_slow(http_slow_t *w, uint64_t done, int64_t now_ms);
 typedef void (*http_progress_fn)(uint64_t done, uint64_t total, void *ctx);
 int64_t http_download(const char *url, const char *path, http_progress_fn progress, void *ctx,
                       const volatile int *abort);
+/* The same, given up once more than most bytes have come, or the server says
+ * the file is longer (0: no cap): HTTP_ERR_TOO_BIG, nothing left on the card.
+ * A download whose size is known (an update, a language pack) stops there,
+ * rather than at the card's floor: a broken server's endless answer filled
+ * the card (settings and the library are written to it meanwhile) before
+ * the update failed as damaged. */
+#define HTTP_ERR_TOO_BIG (-6)
+int64_t http_download_cap(const char *url, const char *path, uint64_t most, http_progress_fn progress, void *ctx,
+                          const volatile int *abort);
+/* Whether a download is over its cap: done bytes so far, total the length the
+ * server gave (0 or less: none), most the cap (0: none). Apart for the tests. */
+int http_over_cap(uint64_t done, int64_t total, uint64_t most);
 
 /* The same, tried up to 3 times, 2 s and then 5 s apart, while they fail for
  * want of the network (-1): a name lookup fails now and then (a home router
@@ -68,6 +80,9 @@ int64_t http_download(const char *url, const char *path, http_progress_fn progre
 long http_get_retry(const char *url, char *buf, size_t cap, const volatile int *abort);
 int64_t http_download_retry(const char *url, const char *path, http_progress_fn progress, void *ctx,
                             const volatile int *abort);
+/* (with http_download_cap's cap; not tried again after HTTP_ERR_TOO_BIG) */
+int64_t http_download_retry_cap(const char *url, const char *path, uint64_t most, http_progress_fn progress,
+                                void *ctx, const volatile int *abort);
 
 /* tests: what one try is (NULL: http_get, http_download) and the two waits (ms) */
 typedef long (*http_get_fn)(const char *url, char *buf, size_t cap, const volatile int *abort);

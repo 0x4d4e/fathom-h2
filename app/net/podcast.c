@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "net/json.h"
+#include "net/neturl.h"
 #include "net/sha256.h"
 #include "library/playlist.h"   /* text_search_fold */
 
@@ -208,13 +209,22 @@ static int xr_attr(const char *a, const char *end, const char *name, char *out, 
 
 /* An address kept whole or not at all ("": cut at cap - 1 bytes it would be
  * another address, fetched and failing for good; a cut image's marked the
- * cover as dealt with). v: as read, with room for 8 bytes more than cap. */
+ * cover as dealt with), and only an http(s) one with nothing in it that
+ * breaks the card's files (net_url_ok: a line break in a search result's
+ * feed address subscribed to two shows). A space or a '|' (feeds have
+ * "My Episode.mp3") is written as a browser sends it, %20 and %7C. v: as
+ * read, with room for 8 bytes more than cap. */
 static void whole_address(const char *v, char *out, size_t cap)
 {
-    size_t n = strlen(v);
-    if (n >= cap) n = 0;
-    memcpy(out, v, n);
+    size_t n = 0;
+    for (; *v; v++) {
+        int esc = *v == ' ' || *v == '|';
+        if (n + (esc ? 3 : 1) >= cap) break;
+        if (esc) n += (size_t)snprintf(out + n, cap - n, "%%%02X", (unsigned char)*v);
+        else out[n++] = *v;
+    }
     out[n] = '\0';
+    if (*v || !net_url_ok(out, cap, 0)) out[0] = '\0';
 }
 
 /* ---------- dates, lengths, names ---------- */
@@ -230,11 +240,29 @@ int64_t pod_parse_date(const char *s)
     char *e;
     long d = strtol(s, &e, 10);
     if (e == s || d < 1 || d > 31) {
-        /* ISO 8601 (some feeds): 2026-11-19T05:00:00Z */
-        int y, mo, dd, hh = 0, mi = 0, ss = 0;
-        if (sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &dd, &hh, &mi, &ss) >= 3 && mo >= 1 && mo <= 12)
-            return dt_days_from_civil(y, mo, dd) * 86400 + (int64_t)hh * 3600 + mi * 60 + ss;
-        return 0;
+        /* ISO 8601 (some feeds): 2026-11-19T05:00:00Z, ...05:00:00.250-08:00,
+         * ...05:00:00+0530, ...05:00:00+05; without a zone, UTC */
+        int y, mo, dd, hh = 0, mi = 0, ss = 0, at = 0;
+        int got = sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d%n", &y, &mo, &dd, &hh, &mi, &ss, &at);
+        if (got < 3 || mo < 1 || mo > 12) return 0;
+        long off = 0;                                /* the zone, in minutes east */
+        if (got == 6 && at > 0) {
+            const char *z = s + at;
+            if (*z == '.' || *z == ',')              /* a fraction of a second */
+                for (z++; isdigit((unsigned char)*z); z++) {}
+            if (*z == '+' || *z == '-') {
+                int zh = 0, zm = 0;
+                const char *q = z + 1;
+                if (isdigit((unsigned char)q[0]) && isdigit((unsigned char)q[1])) {
+                    zh = (q[0] - '0') * 10 + (q[1] - '0');
+                    q += 2;
+                    if (*q == ':') q++;
+                    if (isdigit((unsigned char)q[0]) && isdigit((unsigned char)q[1])) zm = (q[0] - '0') * 10 + (q[1] - '0');
+                    if (zh <= 14 && zm <= 59) off = (zh * 60 + zm) * (*z == '-' ? -1 : 1);
+                }
+            }
+        }
+        return dt_days_from_civil(y, mo, dd) * 86400 + (int64_t)hh * 3600 + mi * 60 + ss - (int64_t)off * 60;
     }
     s = e;
     while (*s == ' ' || *s == '-') s++;
@@ -425,8 +453,11 @@ int pod_parse_feed(const char *xml, size_t len, pod_show_t *show, pod_episode_t 
             xr_text(&x, name, v, sizeof v);
             whole_address(v, show->image, sizeof show->image);
         } else if (!strcmp(name, "itunes:image")) {
-            char v[sizeof show->image + 8];
-            if (xr_attr(a, ae, "href", v, sizeof v) && strlen(v) < sizeof show->image) memcpy(show->image, v, strlen(v) + 1);
+            char v[sizeof show->image + 8], w[sizeof show->image];
+            if (xr_attr(a, ae, "href", v, sizeof v)) {
+                whole_address(v, w, sizeof w);
+                if (w[0]) memcpy(show->image, w, strlen(w) + 1);
+            }
         } else if (!strcmp(name, "itunes:author") && !empty && !show->author[0]) xr_text(&x, name, show->author, sizeof show->author);
     }
     if (!is_feed) { free(all); return -1; }
@@ -439,6 +470,14 @@ int pod_parse_feed(const char *xml, size_t len, pod_show_t *show, pod_episode_t 
     free(all);
     show->latest = n ? eps[0].date : 0;
     return n;
+}
+
+void pod_feed_reach(const char *feed_url, pod_show_t *show, pod_episode_t *eps, int n)
+{
+    if (!feed_url || !net_host_public(feed_url, 1)) return;     /* (a feed at home: its own addresses) */
+    if (show && show->image[0] && !net_host_public(show->image, 0)) show->image[0] = '\0';
+    for (int i = 0; eps && i < n; i++)
+        if (eps[i].chapters[0] && !net_host_public(eps[i].chapters, 0)) eps[i].chapters[0] = '\0';
 }
 
 /* ---------- OPML and search ---------- */
@@ -468,13 +507,7 @@ int pod_parse_opml(const char *xml, size_t len, pod_show_t *out, int max)
 void pod_search_url(char *out, size_t cap, const char *term)
 {
     char q[256];
-    size_t n = 0;
-    for (const unsigned char *c = (const unsigned char *)term; *c && n + 4 < sizeof q; c++) {
-        if (isalnum(*c) || *c == '-' || *c == '.' || *c == '_') q[n++] = (char)*c;
-        else if (*c == ' ') q[n++] = '+';
-        else n += (size_t)snprintf(q + n, sizeof q - n, "%%%02X", *c);
-    }
-    q[n] = '\0';
+    net_url_put(q, 0, sizeof q, term, 1);
     snprintf(out, cap, "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=%d&term=%s", POD_SEARCH_MAX, q);
 }
 
@@ -499,10 +532,11 @@ int pod_parse_search(const char *json, size_t len, pod_show_t *out, int max)
          * when Apple gives it (the 100 px one is smaller than Now Playing's) */
         if (json_member(r, "artworkUrl600", &v)) json_string(v, im, sizeof im);
         whole_address(im, s.image, sizeof s.image);
-        if (!is_http(s.image)) {                     /* (none, or too long to keep whole) */
+        if (!net_url_ok(s.image, sizeof s.image, NET_URL_PUBLIC)) {   /* (none, too long to keep whole, or not out on the internet) */
             im[0] = '\0';
             if (json_member(r, "artworkUrl100", &v)) json_string(v, im, sizeof im);
             whole_address(im, s.image, sizeof s.image);
+            if (!net_url_ok(s.image, sizeof s.image, NET_URL_PUBLIC)) s.image[0] = '\0';
         }
         if (json_member(r, "trackCount", &v)) s.episodes = (int)json_int(v, 0);
         if (!s.title[0]) snprintf(s.title, sizeof s.title, "%s", s.url);
@@ -622,14 +656,6 @@ static char *read_file(const char *path, size_t *len, int *unread)
     b[got] = '\0';
     if (len) *len = got;
     return b;
-}
-
-/* a value on one line: tabs and line ends become spaces */
-static void one_line(char *dst, size_t cap, const char *s)
-{
-    size_t n = 0;
-    for (; *s && n + 1 < cap; s++) dst[n++] = *s == '\t' || *s == '\n' || *s == '\r' ? ' ' : *s;
-    dst[n] = '\0';
 }
 
 static void show_dir(const char *dir, const char *id, char *out, size_t cap)
@@ -758,6 +784,7 @@ int pod_show_find(const char *dir, const char *url, pod_show_t *out)
 
 int pod_shows_add(const char *dir, const pod_show_t *s)
 {
+    if (!net_url_ok(s->url, sizeof s->url, 0)) return -1;   /* (one line of shows.txt: never two) */
     pod_show_t *have = calloc(POD_MAX_SHOWS, sizeof *have);
     if (!have) return -1;
     int unread = 0;
@@ -779,7 +806,7 @@ int pod_shows_add(const char *dir, const pod_show_t *s)
         len = strlen(t);
     }
     char title[128], line[700];
-    one_line(title, sizeof title, s->title[0] ? s->title : "Podcast");
+    net_one_line(title, sizeof title, s->title[0] ? s->title : "Podcast");
     for (char *c = title; *c; c++) if (*c == '#') *c = ' ';
     int ln = snprintf(line, sizeof line, "%s%s = %s\n", len && t[len - 1] != '\n' ? "\n" : "", title, s->url);
     char *all = malloc(len + (size_t)ln + 1);
@@ -873,9 +900,9 @@ int pod_show_save(const char *dir, const pod_show_t *s)
     mkdir(dir, 0755);
     mkdir(sd, 0755);
     snprintf(path, sizeof path, "%s/show.txt", sd);
-    one_line(title, sizeof title, s->title);
-    one_line(author, sizeof author, s->author);
-    one_line(image, sizeof image, s->image);
+    net_one_line(title, sizeof title, s->title);
+    net_one_line(author, sizeof author, s->author);
+    net_one_line(image, sizeof image, s->image);
     int n = snprintf(t, sizeof t, "title=%s\nurl=%s\nauthor=%s\nimage=%s\nrefreshed=%lld\nlatest=%lld\n",
                      title, s->url, author, image, (long long)s->refreshed, (long long)s->latest);
     return file_write_whole(path, t, (size_t)(n < (int)sizeof t ? n : (int)sizeof t - 1), NULL, 0);
@@ -904,10 +931,10 @@ int pod_episodes_save(const char *dir, const char *id, const pod_episode_t *eps,
     if (!t) return -1;
     for (int i = 0; i < n; i++) {
         char title[160], url[640], type[32], ch[256];
-        one_line(title, sizeof title, eps[i].title);
-        one_line(url, sizeof url, eps[i].url);
-        one_line(type, sizeof type, eps[i].type);
-        one_line(ch, sizeof ch, eps[i].chapters);
+        net_one_line(title, sizeof title, eps[i].title);
+        net_one_line(url, sizeof url, eps[i].url);
+        net_one_line(type, sizeof type, eps[i].type);
+        net_one_line(ch, sizeof ch, eps[i].chapters);
         w += (size_t)snprintf(t + w, cap - w, "%s\t%lld\t%d\t%lld\t%s\t%s\t%s\t%s\n", eps[i].key, (long long)eps[i].date,
                               eps[i].dur_s, (long long)eps[i].size, type, url, ch, title);
         if (w >= cap) { w = cap - 1; break; }
@@ -1077,5 +1104,5 @@ int pod_delete_download(const char *dir, const char *id, const pod_episode_t *e)
     pod_episode_path(dir, id, e, p, sizeof p);
     snprintf(part, sizeof part, "%s.part", p);
     unlink(part);
-    return unlink(p);
+    return unlink(p) == 0 || errno == ENOENT ? 0 : -1;   /* (gone already: deleted all the same) */
 }

@@ -9,6 +9,7 @@
 #include "library/library.h"
 #include "lvgl.h"
 #include "player/player.h"
+#include "audio/meter.h"
 #include "ui/theme.h"
 
 /* The screen: the H2's 320x240. */
@@ -48,7 +49,7 @@ struct ui_fonts {
 
 /* Screen brightness levels (perceptual steps; the platform maps them to PWM). */
 #define UI_BRIGHTNESS_LEVELS  16
-#define UI_BRIGHTNESS_DEFAULT 3   /* (with the 50 kHz backlight; was 9) */
+#define UI_BRIGHTNESS_DEFAULT 3   /* (since the 50 kHz backlight, kept with 200 kHz; was 9) */
 #define UI_TIMEOUT_DEFAULT    30   /* seconds; 0 = never */
 /* Defaults of settings read in more than one place (settings.ini keeps
  * only what was changed: someone who never changed one gets a new default) */
@@ -72,7 +73,8 @@ struct ui_fonts {
 typedef struct ui_fonts ui_fonts_t;
 
 /* Settings > Bluetooth: one device, as the platform knows it. */
-typedef struct { char addr[18]; char name[64]; int paired, connected; } ui_bt_dev_t;
+/* battery: "L:90% R:90%" for headphones that report it (AirPods), else ""; battery_case "case:75%" or "" */
+typedef struct { char addr[18]; char name[64]; int paired, connected; char battery[24], battery_case[16]; } ui_bt_dev_t;
 enum { UI_BT_TOGGLE, UI_BT_SCAN, UI_BT_PRESS, UI_BT_FORGET, UI_BT_RANGE };
 /* Wi-Fi (Settings > Wi-Fi): the state, a network in range, what to do */
 typedef enum { UI_WIFI_OFF, UI_WIFI_ON, UI_WIFI_CONNECTING, UI_WIFI_CONNECTED } ui_wifi_state_t;
@@ -155,6 +157,15 @@ typedef struct {
     const ui_fonts_t *(*fonts)(const theme_t *t);
     /* A theme's own header icon (THEME_ICON_*), or NULL for the built-in symbol. */
     const lv_image_dsc_t *(*icon)(const theme_t *t, int which);
+    /* A size of a theme's font beside its five (a layout's "font = 40"); NULL,
+     * or NULL from it: none to be had, and the nearest of the five is used. */
+    const lv_font_t *(*font_px)(const theme_t *t, int px, int face);   /* face: the theme's font (0) or its [font] extra (1) */
+    /* A picture of a theme's own (a layout's "file = glow.png"), read once and
+     * kept while that theme is the one in use; NULL: none, and nothing is drawn. */
+    const lv_image_dsc_t *(*picture)(const theme_t *t, const char *file);
+    /* Called once a theme is applied and every screen made again in it: what
+     * the theme before had of its own can be given back. */
+    void (*theme_applied)(const theme_t *t);
     /* Sound > DAC filter (the H2's own DAC); NULL hides the row. */
     void (*dac_filter_name)(char *out, size_t cap);
     void (*dac_filter_next)(void);
@@ -192,6 +203,9 @@ typedef struct {
     int  (*eq_put)(const char *name, const eq_profile_t *p);
     void (*eq_preview)(const eq_profile_t *p);
     int  (*eq_remove)(const char *name);
+    /* A profile renamed, its file and every output that had it chosen; -1 if it can't be (the
+     * name taken, the card) */
+    int  (*eq_rename)(const char *from, const char *to);
     /* The theme editor (Settings > Interface > Theme, Menu on a theme; NULL:
      * none). theme_save writes t to the card's themes folder, over `file`
      * (relative to it, as theme_t.file) or, with file "", to a new file named
@@ -289,6 +303,10 @@ typedef struct {
     /* Settings > Power > Battery: the history for a graph of `days` (1 or 7),
      * from core/batlog.c. 0, or -1 (none: Battery shows only the charge). */
     int  (*battery_report)(batrep_t *rep, int days);
+    /* The screen as last drawn, rows y to y+h-1 of the whole width, RGB565 into dst
+     * (stride bytes a row): 0, or -1 (NULL or -1: the UI draws it again for a
+     * slide's picture of what was there, lv_snapshot, ~a key's work) */
+    int  (*screen_copy)(int y, int h, uint16_t *dst, int stride);
 } ui_hooks_t;
 
 /* lib and player may be NULL (empty library, no playback). Settings
@@ -322,6 +340,11 @@ void ui_clock_text(int64_t now, char *out, size_t cap);
 void ui_left_words(uint32_t left_s, char *t, size_t n);
 int ui_timing(void);
 void ui_took(const char *what, long us);
+/* The device's waits, for the scroll timing (`touch /tmp/fathom-scroll`):
+ * UI_WAIT_SCREEN the panel taking a frame (DIRTYFB waits for the one before),
+ * UI_WAIT_SLEEP the main loop asleep in poll() */
+enum { UI_WAIT_SCREEN, UI_WAIT_SLEEP };
+void ui_waited(int what, long us);
 void ui_tick_1s(void);
 /* What's new in this version: the release notes' summary, one point per line
  * (fathom/assets/whatsnew.txt). Shown at once if `show` (the first start of a
@@ -382,13 +405,28 @@ void ui_toast(const char *text, int ms);
 /* A labelled bar over the current screen (volume, brightness): `value` of `max`,
  * with `text` (e.g. "-32.0 dB") or, if NULL, "value / max". */
 void ui_level(const char *label, int value, int max, const char *text);
+/* The volume of what plays now: `value` of `max` (value < 0: not known), and
+ * how the pop-up says it (`text`, "-32.0 dB"; NULL: "value / max"). For
+ * layouts ({volume}, a knob turned by source = volume). `shown`: the user
+ * turned it, and the volume pop-up shows it, except over a Now Playing whose
+ * layout shows the volume itself ([screen] volume = layout). */
+void ui_volume(int value, int max, const char *text, int shown);
+int ui_test_level_shown(void);   /* (the checks: the volume or brightness pop-up shows) */
+int ui_test_np_text(const char *text);   /* (and a text of Now Playing's layout says this) */
+/* (the checks and screenshots: spectrum meters show these METER_BANDS bands,
+ * not the player's; NULL: the player's again) */
+void ui_test_meter(const uint8_t *bands);
+int ui_test_meter_level(void);   /* (Now Playing's meters: the highest bar, 0..255; -1: it isn't showing) */
+int ui_test_meter_on(void);      /* (the player measures for one) */
+int ui_test_dial(void);          /* (Now Playing's first dial: its angle, tenths of a degree) */
+int ui_test_spin(void);          /* (a spinning cover's angle as drawn, tenths of a degree) */
 /* The radio's cover for the song playing (LIB_ART_LARGE square, RGB565,
  * copied), or NULL: the radio sign. */
 void ui_set_radio_art(const uint16_t *px);
 /* Where the sound goes, shown on Now Playing ("Headphones", a USB DAC's name). */
 void ui_set_output(const char *name);
 /* Pure mode is on for the output playing now; bitperfect: and the samples
- * reach the DAC untouched (Now Playing's "Bit+", under the progress bar). */
+ * reach the DAC untouched (Now Playing's "Bit-perfect", under the progress bar). */
 void ui_set_pure(int pure, int bitperfect);
 /* The screen is lit (1) or off (0): animations run only while it's lit. */
 void ui_set_awake(int on);
@@ -416,6 +454,14 @@ void ui_show(const char *what);
  * shown), the open list's selected row and its number of rows; home_edit: 1
  * when it is Settings > Interface > Home screen items (OK there changes Home's rows). */
 int ui_list_state(int *sel, int *n, int *home_edit);
+/* Home as tiles (tests): how many across (0: Home isn't tiles, or isn't shown);
+ * where the selection is drawn, in the tiles' box, and the name on the tile there. */
+int ui_test_tiles(int *x, int *y, const char **name);
+/* The shown list's rows (tests): how many a screen, and their pitch and covers' size in px */
+int ui_test_rows(int *pitch, int *cover);
+int ui_test_footer(void);      /* the footer: -1 not shown, 0 behind the list, 1 in front of it, 2 that under Now Playing */
+/* The header's title as it is now (tests). */
+const char *ui_test_title(void);
 /* What's typed on a typing screen, and where the cursor is in it (tests). */
 const char *ui_test_entry(int *cursor);
 /* Whether the wheel is typing there (0: the typing row was left for the results). */
@@ -423,12 +469,15 @@ int ui_test_typing(void);
 /* The row of the open list that the highlight is drawn on (tests: it is the
  * selected row, whatever happened to the list). */
 int ui_test_pill_row(void);
+int ui_test_top(void);         /* (the checks: the open list's first row shown) */
 /* The row of an action in the menu that is open, by its label in English
  * ("Go to artist"); -1: no menu open, or no such action in it (tests). */
 int ui_test_ctx_row(const char *label);
 /* The open list's row that reads `text` (a setting's name, a network's);
  * -1: none does (tests). */
 int ui_test_row(const char *text);
+/* What the open list's row i shows on its right (its meta: "On", "Connected"); "" none (tests). */
+const char *ui_test_row_meta(int i);
 /* The message over the screen now (a toast, a setting's help); NULL: none (tests). */
 const char *ui_test_toast(void);
 /* The Lyrics screen (tests): -2 it isn't up; else how its song's lyrics stand
@@ -445,5 +494,20 @@ int ui_test_lyrics_heading(void);
 int ui_test_flow_cover(int64_t album);
 /* Whether one of the list's rows is scrolling its text (tests). */
 int ui_test_row_scrolls(void);
+/* Album covers read on a thread of their own while the wheel spins: started
+ * after ui_init (the device; without it, the simulator reads them on the UI's
+ * thread), and stopped before the library is closed */
+void ui_covers_reader_start(void);
+void ui_covers_reader_stop(void);
+int ui_test_covers_pending(void);  /* covers asked of the reader and not in their rows yet */
+int ui_test_covers_read(void);     /* covers the reader brought to their rows */
+int ui_test_previews(void);        /* rows that showed a cover's preview while the wheel spun */
+int ui_test_rows_moved(void);      /* how many times rows moved with what they show (rows_move) */
+void ui_test_at_rest(void);        /* what every OK and Back does first: any slide put at its end, the layers at rest */
+int ui_test_rows_reused(void);     /* row sets shown again for their layout, not made again */
+int ui_test_rows_made_ahead(void); /* row sets made ahead while nothing was pressed */
+int ui_test_rows_made(void);       /* row sets made (not shown again from one kept) */
+void ui_test_rows_full(int on);    /* every row filled again at every step (as before rows moved with what they show) */
+void ui_test_rows_dump(char *out, size_t cap);   /* each row's state, as text */
 
 #endif

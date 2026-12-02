@@ -4,9 +4,10 @@
  * fixed while the headphones are connected: changing it mid-link drops many
  * of them). From the track's own format, in up to three steps:
  *   1. the track's rate family (44.1/48/32 kHz): whole-ratio decimation (2, 4)
- *      through a windowed-sinc low-pass, flat to 20 kHz;
+ *      through a windowed-sinc low-pass, flat to 19 kHz;
  *   2. if the family isn't the link's: a polyphase rational resampler
- *      (48 -> 44.1 kHz is 147/160), flat to 20 kHz, nothing folding below it;
+ *      (48 -> 44.1 kHz is 147/160), flat to 19 kHz, nothing folding below it
+ *      (80 dB down);
  *   3. (optionally) the EQ, at the link's rate: a quarter of the work it is
  *      at 192 kHz;
  *   4. TPDF dither to 16 bits. */
@@ -36,5 +37,11 @@ void btconv_set_eq(btconv_t *c, eq_t *eq);
  * btconv_max_out(c, n) frames. Returns the frames written. */
 long btconv_max_out(const btconv_t *c, long n);
 long btconv_run(btconv_t *c, const int32_t *in, long n, int16_t *out);
+
+/* The polyphase table for fam -> link, designed afresh (L phases of K taps,
+ * Q30; L/M = link/fam): for tools/btconv-table, which writes the 48 -> 44.1
+ * kHz one into btconv_48k.inc, and the test that checks that one is current.
+ * Freed with free(). */
+int32_t *btconv_design(unsigned fam, unsigned link, int *L, int *M, int *K);
 
 #endif

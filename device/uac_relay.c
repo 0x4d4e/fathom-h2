@@ -280,6 +280,7 @@ static void *relay_main(void *arg)
      * H2 that had been on that long never read the computer's rate: no sound) */
     s.next_rate = s.next_steer = s.next_bits = clock_ms32();
     s.out_ok = out_alsa_create(&s.out, r->dac_dev) == 0;
+    if (s.out_ok) out_alsa_set_history(s.out.ctx, 0);   /* (it never fades: no copy of its queue) */
     if (!s.out_ok) fprintf(stderr, "usb dac: no DAC at %s\n", r->dac_dev);
 
     while (!r->stop) {

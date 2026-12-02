@@ -30,6 +30,9 @@ BR2_TARGET_GENERIC_ROOT_PASSWD=""
 BR2_PACKAGE_DROPBEAR=y
 # (no reverse DNS lookup for each login: over USB there's no DNS to ask)
 BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+# (the server only: no ssh client on the H2; scp stays, logins use it)
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+BR2_PACKAGE_DROPBEAR_LOCALOPTIONS_FILE="$(BR2_EXTERNAL_FATHOM_PATH)/board/h2/dropbear-localoptions.h"
 BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_FATHOM_PATH)/board/h2/busybox.fragment"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_FATHOM_PATH)/board/h2/post-build.sh"
 BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_FATHOM_PATH)/board/h2/post-image.sh"
@@ -99,12 +102,12 @@ BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO=y
 BR2_PACKAGE_BLUEZ_ALSA=y
 # aptX (classic) through libfreeaptx: external.mk
 BR2_PACKAGE_LIBFREEAPTX=y
-# Wi-Fi: wpa_supplicant (nl80211, internal crypto, wpa_cli) and iw, run from the
-# card (fathom/wifi, staged by post-build.sh) like Bluetooth
+# Wi-Fi: wpa_supplicant (nl80211, internal crypto, wpa_cli), run from the card
+# (fathom/wifi, staged by post-build.sh) like Bluetooth. (iw went in 2026-12:
+# nothing runs it; it was a tool for looking at the radio by hand over SSH.)
 BR2_PACKAGE_WPA_SUPPLICANT=y
 BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
 BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
-BR2_PACKAGE_IW=y
 # The network drive (fathom/share, staged by post-build.sh): lighttpd's WebDAV
 # over HTTPS (mbedTLS, as for the radio), Bonjour, and SFTP for SSH logins
 BR2_PACKAGE_LIGHTTPD=y

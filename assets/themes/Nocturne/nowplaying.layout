@@ -1,0 +1,96 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Nocturne's Now Playing: the title large (a favourite's with a lavender heart
+; before it), the artist in peach and the album in sky blue under it, what comes
+; next, and a thin mint bar with the times.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[text title]
+x = 24
+y = 20
+w = 272
+text = {title}
+font = title
+lines = 2
+color = text
+x.favourite = 46               ; a favourite: the title moves right, a heart before it
+
+[image heart]                  ; a favourite song: a small heart in lavender before the title's first line
+x = 24
+y = 31
+file = heart.png
+color = select_bg
+when = favourite
+
+[text artist]
+x = 24
+below = title, 8
+w = 272
+text = {artist}
+font = body
+color = artist
+overflow = scroll
+
+[text album]
+x = 24
+below = artist, 2
+w = 272
+text = {album}
+font = meta
+color = album
+overflow = scroll
+
+[text next]
+x = 24
+y = 136
+w = 272
+text = {next}
+font = meta
+color = text_muted
+overflow = scroll
+
+[progress bar]
+x = 24
+y = 166
+w = 272
+h = 4
+style = bar
+radius = pill
+color = signal
+color.paused = text_muted
+bg = surface
+marker = yes
+marker_color = select_bg
+when = active, !radio
+
+[text position]
+x = 24
+y = 178
+text = {position}
+font = meta
+color = text_muted
+color.scrubbing = select_bg
+
+[text remaining]
+right = 24
+y = 178
+text = {remaining}
+font = meta
+color = text_muted
+
+[text format]                  ; between the times: the format, or Paused, or Live on the radio
+x = 90
+y = 178
+w = 140
+align = center
+text = {format}
+text.paused = {state}
+text.radio = {state}
+font = meta
+color = select_bg
+color.paused = warning
+gives_way_to = position

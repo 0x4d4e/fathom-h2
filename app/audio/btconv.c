@@ -12,8 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PASS_HZ 20000.0     /* flat up to here */
-#define ATTEN_DB 100.0      /* below 16-bit's noise floor */
+/* Flat to 19 kHz, 80 dB down beyond (was 20 kHz and 100 dB, the owner's ask
+ * for a lighter conversion: measured on the H2, 10.5 % of the CPU for a 96 kHz
+ * track, 14.5 % at 192 kHz). Over SBC or AAC the last kHz isn't carried
+ * anyway, and an alias 80 dB down is under the codec's own noise; 40 % fewer
+ * taps. */
+#define PASS_HZ 19000.0     /* flat up to here */
+#define ATTEN_DB 80.0       /* what folds back, this far down at least */
 #define HB_TAPS 255         /* longest halfband */
 #define Q 30                /* coefficient scale: 1.0 = 1 << Q */
 
@@ -173,24 +178,11 @@ static inline int64_t dot_sym(const int32_t *lo_p, const int32_t *hi_p, const in
 
 static unsigned gcd(unsigned a, unsigned b) { while (b) { unsigned t = a % b; a = b; b = t; } return a; }
 
-/* The polyphase table for fam -> link, designed once (it takes a while
- * with floats emulated) and shared. */
-static const int32_t *rational_table(unsigned fam, unsigned link, int *L, int *M, int *K)
+int32_t *btconv_design(unsigned fam, unsigned link, int *L, int *M, int *K)
 {
-    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    /* (room for every pair: 3 families to 3 link rates, 6 that differ; with
-     * 3, a fourth pair's table was made again at each start and never freed) */
-    static struct { unsigned fam, link; int L, M, K; int32_t *poly; } cache[6];
     unsigned g = gcd(fam, link);
     *L = (int)(link / g);
     *M = (int)(fam / g);
-    pthread_mutex_lock(&mu);
-    for (int i = 0; i < 6; i++)
-        if (cache[i].poly && cache[i].fam == fam && cache[i].link == link) {
-            *K = cache[i].K;
-            pthread_mutex_unlock(&mu);
-            return cache[i].poly;
-        }
     double fs = (double)fam * *L;                          /* the upsampled rate */
     double lower = fam < link ? fam : link, pass = pass_for(lower);
     int max = *L * 96;
@@ -205,10 +197,51 @@ static const int32_t *rational_table(unsigned fam, unsigned link, int *L, int *M
                 poly[p * k + j] = i < n ? h[i] : 0;
             }
     free(h);
+    *K = k;
+    return poly;
+}
+
+/* 48 -> 44.1 kHz, the pair nearly every Bluetooth link needs (48 kHz music on
+ * a 44.1 kHz link), designed ahead by tools/btconv-table and kept in the
+ * program: designed here, with floats emulated, it took 0.3 s on the H2 (the
+ * first 48 kHz track after a start waited that long, the UI too). */
+#ifndef BTCONV_NO_STORED                 /* (tools/btconv-table, which writes it: without) */
+#include "audio/btconv_48k.inc"
+#endif
+
+/* The polyphase table for fam -> link: the stored one, or designed once and
+ * shared. */
+static const int32_t *rational_table(unsigned fam, unsigned link, int *L, int *M, int *K)
+{
+#ifndef BTCONV_NO_STORED
+    if (fam == 48000 && link == 44100) {
+        *L = BTCONV_48K_L;
+        *M = BTCONV_48K_M;
+        *K = BTCONV_48K_K;
+        return btconv_48k;
+    }
+#endif
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    /* (room for every pair: 3 families to 3 link rates, 6 that differ; with
+     * 3, a fourth pair's table was made again at each start and never freed) */
+    static struct { unsigned fam, link; int L, M, K; int32_t *poly; } cache[6];
+    pthread_mutex_lock(&mu);
+    for (int i = 0; i < 6; i++)
+        if (cache[i].poly && cache[i].fam == fam && cache[i].link == link) {
+            *L = cache[i].L;
+            *M = cache[i].M;
+            *K = cache[i].K;
+            pthread_mutex_unlock(&mu);
+            return cache[i].poly;
+        }
+    int k;
+    int32_t *poly = btconv_design(fam, link, L, M, &k);
     for (int i = 0; poly && i < 6; i++)
         if (!cache[i].poly) {
             cache[i].fam = fam;
             cache[i].link = link;
+            cache[i].L = *L;
+            cache[i].M = *M;
             cache[i].K = k;
             cache[i].poly = poly;
             break;
@@ -310,22 +343,6 @@ void btconv_reset(btconv_t *c)
     c->rpos = c->rphase = 0;
 }
 
-static inline uint32_t rnd(btconv_t *c)
-{
-    c->rng ^= c->rng << 13;
-    c->rng ^= c->rng >> 17;
-    c->rng ^= c->rng << 5;
-    return c->rng;
-}
-
-/* Q31 to 16 bits, with TPDF dither (two uniform values, +-1 LSB peak) and rounding. */
-static inline int16_t to16(btconv_t *c, int32_t x)
-{
-    uint32_t r = rnd(c);
-    int32_t d = (int32_t)(r & 0xffff) - (int32_t)(r >> 16);    /* (-65536, 65536): +-1 LSB of 16 */
-    int64_t v = ((int64_t)x + d + 0x8000) >> 16;
-    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-}
 
 /* Sum of n Q31 samples times Q30 taps, back to Q31. */
 static inline int32_t fir(const int32_t *s, const int32_t *h, int n)
@@ -381,6 +398,8 @@ long btconv_run(btconv_t *c, const int32_t *in, long n, int16_t *out)
         }
     }
     if (c->eq) eq_run(c->eq, f, w);
-    for (long i = 0; i < 2 * w; i++) out[i] = to16(c, f[i]);
+    /* (TPDF dither and rounding; a sample already 16 bits, as a 16-bit track
+     * at the link's rate with nothing changed, goes as it is) */
+    for (long i = 0; i < 2 * w; i++) out[i] = pcm_to16_dither(f[i], &c->rng);
     return w;
 }

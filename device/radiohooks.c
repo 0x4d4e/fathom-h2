@@ -112,11 +112,16 @@ void radio_poll(lv_timer_t *t)
     }
     char a[256], ti[256], v[512];
     if (s && radiometa_take(a, sizeof a, ti, sizeof ti, v, sizeof v)) player_radio_set_info(g_player, a, ti, v);
-    /* the song's cover, when the station names one */
-    static uint16_t art[LIB_ART_LARGE * LIB_ART_LARGE];
+    /* the song's cover, when the station names one (taken through a buffer
+     * made only when there's a change: ui_set_radio_art keeps its own copy;
+     * without memory for it, taken at a later call) */
     radiometa_want_art(s && n.playing ? n.art_url : NULL);
-    int r = radiometa_take_art(art, LIB_ART_LARGE);
-    if (r >= 0) ui_set_radio_art(r ? art : NULL);
+    if (radiometa_art_pending()) {
+        uint16_t *art = malloc((size_t)LIB_ART_LARGE * LIB_ART_LARGE * sizeof *art);
+        int r = art ? radiometa_take_art(art, LIB_ART_LARGE) : -1;
+        if (r >= 0) ui_set_radio_art(r ? art : NULL);
+        free(art);
+    }
 }
 
 /* The network as the radio sees it: a station that's wanted waits while

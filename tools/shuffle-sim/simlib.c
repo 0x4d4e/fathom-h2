@@ -133,7 +133,7 @@ int simlib_load_tsv(simlib_t *L, const char *path)
         t->artist = intern_id(L->artists, key[0] ? key : "(unknown artist)");
         key_album(f[1], f[2], f[3], key, sizeof key);
         t->album = intern_id(L->albums, key);
-        t->disc = (uint16_t)atoi(f[6]);
+        { int d = atoi(f[6]); t->disc = (uint8_t)(d < 0 ? 0 : d > 255 ? 255 : d); }   /* (as the library's fill: 255 at most) */
         t->track = (uint16_t)atoi(f[7]);
         t->duration_ms = (uint32_t)strtoul(f[8], NULL, 10);
         if (contains_ci(f[5], "audiobook") || contains_ci(f[5], "podcast") ||

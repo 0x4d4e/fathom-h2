@@ -47,6 +47,9 @@ typedef enum {
     LIB_YEAR_ALBUMS,     /* parent = a year; its albums, by title */
     LIB_FOLDER,          /* parent = folder id (0: the top); subfolders (as -id), then songs (ids) */
     LIB_SMART,           /* parent = LIB_SMART_*: a smart playlist's songs, worked out now */
+    LIB_FAV_ALBUMS,      /* favourite albums (library_set_fav), by title */
+    LIB_FAV_ARTISTS,     /* favourite artists, by name */
+    LIB_FAV_PLAYLISTS,   /* favourite playlists, by name */
 } lib_view_t;
 
 typedef struct {
@@ -86,6 +89,18 @@ int64_t library_upgrade_needed(const char *db_path);
 /* Called as an upgrade in library_open() goes (done of total steps; on the
  * thread that opens it). NULL: none. */
 void library_set_upgrade_progress(void (*cb)(int done, int total, void *ctx), void *ctx);
+/* Called by library_open() just before it changes a database's schema: an
+ * upgrade from `from`, or 0 for a new database (made at this version). The
+ * player's own (device/updates.c) notes it in an update's player-new mark:
+ * once a new player has begun this, the player before it is never put back
+ * (S90fathom), as it would open a library it can't read. NULL: none. */
+void library_set_before_upgrade(void (*fn)(int from));
+/* A second connection to an open library's file, for reading on another
+ * thread (a big Shuffle all's order is built on one): read only, and
+ * nothing upgraded, built or prepared, as a scan may be filling the file;
+ * lists and Shuffle all's songs (library_list, library_shuffle_tracks) can
+ * be read through it. Closed with library_close. NULL if it can't open. */
+library_t *library_open_reader(const library_t *of);
 void       library_close(library_t *lib);
 /* Hands back the database cache's memory (read again from the card as needed):
  * with the screen off, nothing browses for a while. */
@@ -209,7 +224,7 @@ void library_artist_counts(library_t *lib, int64_t artist_id, int *nalbums, int 
 static inline int library_row_shows_artist(lib_view_t v)
 {
     return v == LIB_ALBUMS || v == LIB_RECENT_ADDED || v == LIB_GENRE_ALBUMS || v == LIB_YEAR_ALBUMS ||
-           v == LIB_COMPOSER_ALBUMS;
+           v == LIB_COMPOSER_ALBUMS || v == LIB_FAV_ALBUMS;
 }
 /* Whether those rows show the artist (on, by default) or the year. */
 void library_set_album_artists(library_t *lib, int on);
@@ -218,6 +233,9 @@ void library_set_album_artists(library_t *lib, int on);
 int  library_row(library_t *lib, lib_view_t view, int64_t id,
                  char *main, size_t main_cap, char *meta, size_t meta_cap);
 int  library_track(library_t *lib, int64_t id, lib_track_t *t);
+/* A path track `id` had before a scan found it moved or renamed (it keeps its
+ * id): the k-th (from 0) into path; 0, or -1 when there is no k-th. */
+int  library_track_old_path(library_t *lib, int64_t id, int k, char *path, size_t cap);
 int  library_album_name(library_t *lib, int64_t album_id, char *out, size_t cap);
 int  library_artist_name(library_t *lib, int64_t artist_id, char *out, size_t cap);
 /* Tracks read before tags added later (the composer, a CUE sheet in the
@@ -239,6 +257,14 @@ int  library_art_legacy(library_t *lib);
  * entry yet, and files it hadn't reached are missing. One background scan
  * finishes it. */
 int  library_scan_unfinished(library_t *lib);
+/* This database's identity: a random number (1 to 2^62) made with it and kept in it,
+ * the same for every connection and across restarts and scans, and another for a
+ * database made again (deleted, or set aside as damaged and rebuilt). Track ids are
+ * the database's own, so whatever keeps them outside it (the queue's file) can keep
+ * this beside them and know whether they are still this library's ids. A database
+ * from before it has one made the first time it's asked. 0: it can't be read or
+ * made (a read-only connection on a database that has none yet). */
+int64_t library_identity(library_t *lib);
 /* A scan is due for compilations (an updated library's songs to read again for the
  * compilation flag, or its compilations without it to look for): once, after an update. */
 int  library_comps_pending(library_t *lib);
@@ -296,6 +322,12 @@ int  library_compact(library_t *lib);
  * sort its rows, beyond the few allowed; each one found (allowed ones too) to
  * report, if not NULL. test_scan keeps it at 0. */
 int  library_check_plans(library_t *lib, FILE *report);
+/* The songs under a row of LIB_GENRES, LIB_COMPOSERS or LIB_YEARS (id: as the
+ * list has it), album by album; or of LIB_FOLDER (id: a folder's, 0 the top),
+ * the folders in it too; or every song of a kind of favourite (LIB_FAVOURITES,
+ * LIB_FAV_ALBUMS, LIB_FAV_ARTISTS, LIB_FAV_PLAYLISTS; id unused), in the order
+ * their lists have them, each song once. How many, or -1. */
+int  library_group_tracks(library_t *lib, lib_view_t view, int64_t id, lib_list_t *out);
 /* A composer's tracks on one album (LIB_COMPOSER_TRACKS). */
 int  library_list_composer_tracks(library_t *lib, int64_t composer_id, int64_t album_id, lib_list_t *out);
 /* Names for screens' titles: 0, or -1 if there's no such one. A folder id of 0
@@ -306,8 +338,29 @@ int  library_folder_name(library_t *lib, int64_t id, char *out, size_t cap);
 int  library_playlist_name(library_t *lib, int64_t playlist_id, char *out, size_t cap);
 int64_t library_album_artist(library_t *lib, int64_t album_id);   /* 0 if unknown */
 
+/* Covers' previews: each album's list cover at LIB_TINY x LIB_TINY (RGB565), for a
+ * list to draw while the wheel spins too fast for covers to be read. The whole
+ * file in memory (library_tiny_load: mapped read only, library_tiny_free lets it go; 0, 1: none made yet,
+ * -1: it can't be read; at most LIB_TINY_MAX_BYTES), an album's preview from it (library_tiny_get: 0 if it
+ * has one). Written with each cover; for covers made before, library_tiny_build
+ * makes them from the covers stored, `count` albums a call from *next (1 when all
+ * are done, and library_tiny_built says so of a file loaded after). Pure file
+ * reads and writes: another thread may call them. */
+#define LIB_TINY 6
+#define LIB_TINY_SLOT (4 + LIB_TINY * LIB_TINY * 2)
+#define LIB_TINY_MAX_BYTES (1u << 20)
+int library_tiny_load(library_t *lib, unsigned char **buf, size_t *len);
+void library_tiny_free(unsigned char *buf, size_t len);   /* (what library_tiny_load gave: mapped) */
+int library_tiny_get(const unsigned char *buf, size_t len, int64_t album_id, uint16_t *px);
+int library_tiny_built(const unsigned char *buf, size_t len);
+int library_tiny_build(library_t *lib, int64_t *next, int count);
+
 /* Cached cover art for an album as RGB565 (size*size*2 bytes). 0 if present. */
 int library_art(library_t *lib, int64_t album_id, int size, uint16_t *pixels);
+/* ...asked of the card ahead, without waiting (the kernel reads it into its
+ * cache): the rows a list is about to show, so the wheel doesn't wait on the
+ * card for each new one (~10 ms a row on the H2) */
+void library_art_ahead(library_t *lib, int64_t album_id, int size);
 
 /* Covers found online (net/coverfind.h), kept on the card in their own folder
  * (fathom/covers), never beside the music: an album's as KEYHASH.jpg, with
@@ -391,9 +444,17 @@ int64_t library_playlist_create(library_t *lib, const char *name);   /* 0 on fai
 int     library_playlist_add(library_t *lib, int64_t playlist_id, const int64_t *tracks, int n);
 int     library_playlist_remove(library_t *lib, int64_t playlist_id, int pos);
 int     library_playlist_move(library_t *lib, int64_t playlist_id, int pos, int dir);
+/* A move of a song while it is being moved with the wheel: the rows only, the file
+ * written by library_playlist_save when the move ends (OK, Back, the screen left).
+ * Until then the playlist is noted as unsaved in the library, and any other edit
+ * writes it first. library_playlist_save: 0, also when nothing waits; -1: it
+ * couldn't be written (still noted). */
+int     library_playlist_move_rows(library_t *lib, int64_t playlist_id, int pos, int dir);
+int     library_playlist_save(library_t *lib);
 int     library_playlist_delete(library_t *lib, int64_t playlist_id);
 int     library_playlist_rename(library_t *lib, int64_t playlist_id, const char *name);   /* and its file */
 int     library_playlist_count_writable(library_t *lib);
+void    library_playlist_new_name(library_t *lib, char *out, size_t cap);   /* "Playlist N": one no playlist has */
 
 /* Search: one list, the names closest to what was typed first, whatever they
  * are (case and accents ignored). A word followed by a space is a whole
@@ -434,6 +495,15 @@ int  library_search_tier(const char *name, const char *artist, const char *album
 /* Favourites. */
 void library_set_favourite(library_t *lib, int64_t track_id, int on);
 int  library_favourite(library_t *lib, int64_t track_id);
+/* Favourite albums, artists and playlists, each its own list (Favourites > Albums,
+ * Artists, Playlists; songs: library_set_favourite): kept by what stays across rescans
+ * and a rebuilt library (an album's key, its album artist and title; an artist's key; a
+ * playlist's file), so a favourite album found again by a rescan is still one. */
+typedef enum { LIB_FAV_ALBUM = 1, LIB_FAV_ARTIST = 2, LIB_FAV_PLAYLIST = 3 } lib_fav_t;
+/* Mark or unmark: 0, or -1 (no such album, artist or playlist; it couldn't be written). */
+int  library_set_fav(library_t *lib, lib_fav_t kind, int64_t id, int on);
+/* 1 if it's a favourite, 0 if not (or there's no such item). */
+int  library_fav(library_t *lib, lib_fav_t kind, int64_t id);
 
 /* Volume levelling (ReplayGain 2.0, -18 LUFS). Each track's gain comes from
  * its tags (at scan time) or is measured later (fathom-player, in the

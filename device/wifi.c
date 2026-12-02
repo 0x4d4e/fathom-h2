@@ -18,6 +18,7 @@
 #include "core/lat.h"
 #include "core/clock.h"
 #include "core/thread.h"
+#include "net/dnscache.h"
 #include "net/portal.h"
 
 #include <fcntl.h>
@@ -134,6 +135,9 @@ static void changed_locked(void) { W.seq++; }
  * from when it may be (scan_at, 0: not yet: a join is under way) */
 static uint32_t join_since, join_until, scan_at;
 static int scan_due;
+static int early_shown;   /* (the worker's own) the list wanted shown from what was heard, before our scan */
+static uint32_t early_at;  /* ...last tried (none heard yet: tried again EARLY_EVERY_MS on) */
+#define EARLY_EVERY_MS 2000
 /* (the worker's own) the search interval wpa_supplicant has (s), and when it
  * goes up next (0: not backing off: connected, joining or off) */
 static int pace_s = PACE_MIN_S;
@@ -241,8 +245,9 @@ static void portal_start(void)
     thread_detached(portal_run, (void *)(uintptr_t)gen, 64 * 1024);
 }
 
-/* Joined a network, another one, or given another address (a new lease):
- * its sign-in looked for. was: the snapshot so far. (under W.mu) */
+/* Joined a network, another one, or given another address (a new lease): the
+ * names looked up on the last one are forgotten (dnscache_flush, which says
+ * why). was: the snapshot so far. (under W.mu) */
 static int new_network(const ui_wifi_status_t *was, const ui_wifi_status_t *now)
 {
     return now->state == UI_WIFI_CONNECTED && now->ip[0] &&
@@ -270,7 +275,7 @@ static int poll_status(void)
     st.dbm = *f[2] ? atoi(f[2]) : 0;
     pthread_mutex_lock(&W.mu);
     int changed = memcmp(&st, &W.st, sizeof st) != 0, learn = 0;
-    int anew = new_network(&W.st, &st);
+    int flush = new_network(&W.st, &st);
     if (st.state != W.st.state) LAT("wifi: status %s", state);
     if (changed) {
         if (st.state == UI_WIFI_CONNECTED && W.st.state != UI_WIFI_CONNECTED) {
@@ -284,37 +289,52 @@ static int poll_status(void)
         changed_locked();
     }
     pthread_mutex_unlock(&W.mu);
-    if (anew) portal_start();
+    if (flush) dnscache_flush();
+    if (flush) portal_start();
     if (learn) learn_country();
     return changed;
 }
 
-/* A question to wpa_supplicant over its control socket: no shell, no wpa_cli.
- * Its answer into reply, as a string; returns its length, -1 if none came
- * (2 s at most each way: a wpa_supplicant that's stuck doesn't hold the worker,
- * sending included, as its queue fills). Each question from an address of its
- * own, so an answer that comes late isn't taken for the next one's. */
-static int wpa_ask(const char *cmd, char *reply, size_t cap)
+/* A socket to wpa_supplicant's control socket, from the address `me` (made
+ * afresh), 2 s at most each way: a wpa_supplicant that's stuck doesn't hold
+ * the worker, sending included, as its queue fills. -1, nothing left behind,
+ * if it can't be had. */
+static int wpa_socket(const char *me_path)
 {
-    static unsigned nth;
     int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct sockaddr_un me = {.sun_family = AF_UNIX}, it = {.sun_family = AF_UNIX};
-    snprintf(me.sun_path, sizeof me.sun_path, "/var/run/fathom-wifi/ctrl-%d-%u", (int)getpid(), nth++ & 0xffu);
+    snprintf(me.sun_path, sizeof me.sun_path, "%s", me_path);
     snprintf(it.sun_path, sizeof it.sun_path, "/var/run/wpa_supplicant/wlan0");
     unlink(me.sun_path);
-    int len = -1;
     struct timeval tv = {2, 0};
-    reply[0] = '\0';
     if (bind(fd, (struct sockaddr *)&me, sizeof me) == 0) {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-        if (connect(fd, (struct sockaddr *)&it, sizeof it) == 0 && send(fd, cmd, strlen(cmd), 0) >= 0) {
-            ssize_t n = recv(fd, reply, cap - 1, 0);
-            if (n > 0) { reply[n] = '\0'; len = (int)n; }
-        }
+        if (connect(fd, (struct sockaddr *)&it, sizeof it) == 0) return fd;
         unlink(me.sun_path);
     }
+    close(fd);
+    return -1;
+}
+
+/* A question to wpa_supplicant over its control socket: no shell, no wpa_cli.
+ * Its answer into reply, as a string; returns its length, -1 if none came.
+ * Each question from an address of its own, so an answer that comes late isn't
+ * taken for the next one's. */
+static int wpa_ask(const char *cmd, char *reply, size_t cap)
+{
+    static unsigned nth;
+    char me[sizeof ((struct sockaddr_un *)0)->sun_path];
+    snprintf(me, sizeof me, "/var/run/fathom-wifi/ctrl-%d-%u", (int)getpid(), nth++ & 0xffu);
+    reply[0] = '\0';
+    int fd = wpa_socket(me), len = -1;
+    if (fd < 0) return -1;
+    if (send(fd, cmd, strlen(cmd), 0) >= 0) {
+        ssize_t n = recv(fd, reply, cap - 1, 0);
+        if (n > 0) { reply[n] = '\0'; len = (int)n; }
+    }
+    unlink(me);
     close(fd);
     return len;
 }
@@ -324,23 +344,15 @@ static int wpa_ask(const char *cmd, char *reply, size_t cap)
  * -1 if it couldn't be had: the join goes on without. */
 static int wpa_listen(void)
 {
-    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    char me[sizeof ((struct sockaddr_un *)0)->sun_path], ok[16] = "";
+    snprintf(me, sizeof me, "/var/run/fathom-wifi/listen-%d", (int)getpid());
+    int fd = wpa_socket(me);
     if (fd < 0) return -1;
-    struct sockaddr_un me = {.sun_family = AF_UNIX}, it = {.sun_family = AF_UNIX};
-    snprintf(me.sun_path, sizeof me.sun_path, "/var/run/fathom-wifi/listen-%d", (int)getpid());
-    snprintf(it.sun_path, sizeof it.sun_path, "/var/run/wpa_supplicant/wlan0");
-    unlink(me.sun_path);
-    struct timeval tv = {2, 0};
-    char ok[16] = "";
-    if (bind(fd, (struct sockaddr *)&me, sizeof me) == 0) {
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-        if (connect(fd, (struct sockaddr *)&it, sizeof it) == 0 && send(fd, "ATTACH", 6, 0) == 6) {
-            ssize_t n = recv(fd, ok, sizeof ok - 1, 0);
-            if (n >= 2 && !strncmp(ok, "OK", 2)) return fd;
-        }
+    if (send(fd, "ATTACH", 6, 0) == 6) {
+        ssize_t n = recv(fd, ok, sizeof ok - 1, 0);
+        if (n >= 2 && !strncmp(ok, "OK", 2)) return fd;
     }
-    unlink(me.sun_path);
+    unlink(me);
     close(fd);
     return -1;
 }
@@ -506,13 +518,14 @@ static int poll_quick(int *changed)
     note_seen();
     pthread_mutex_lock(&W.mu);
     *changed = memcmp(&st, &W.st, sizeof st) != 0;
-    int anew = new_network(&W.st, &st);      /* (the same network: a new address only) */
+    int flush = new_network(&W.st, &st);     /* (the same network: a new address only) */
     if (*changed) {
         W.st = st;
         changed_locked();
     }
     pthread_mutex_unlock(&W.mu);
-    if (anew) portal_start();
+    if (flush) dnscache_flush();
+    if (flush) portal_start();
     return 1;
 }
 
@@ -533,7 +546,7 @@ static void pace_set(int s, int look)
     char c[32];
     snprintf(c, sizeof c, "SCAN_INTERVAL %d", s);
     if (wpa_ctrl(c) == 0) {
-        if (s != pace_s) fprintf(stderr, "wifi: nothing joined: searching every %d s\n", s);
+        if (s != pace_s) fprintf(stderr, "wifi: with nothing joined, searching every %d s\n", s);   /* (also set back once joined, for the next time) */
         pace_s = s;
     }
     if (look) wpa_ctrl("SCAN");
@@ -558,12 +571,15 @@ static void pace_follow(int state)
     }
 }
 
-static void scan(void)
+/* The networks as fathom-wifi lists them (scan, or results: what was heard already),
+ * into W.net. early: while a join is under way: shown if there are any, "Searching"
+ * left on and the list still wanted (the scan after the join brings the whole one);
+ * 1 if it had some */
+static int net_list(const char *how, int early)
 {
-    LAT("wifi: scan");
-    set_busy("Searching");
-    char out[4096] = "", *save = NULL;
-    sh_run(FATHOM_WIFI " scan 4 2>/dev/null", out, sizeof out);   /* (out stays empty if it can't start) */
+    char cmd[64], out[4096] = "", *save = NULL;
+    snprintf(cmd, sizeof cmd, FATHOM_WIFI " %s 2>/dev/null", how);
+    sh_run(cmd, out, sizeof out);                /* (out stays empty if it can't start, or an older script says no) */
     ui_wifi_net_t net[MAX_NET];
     int n = 0;
     /* strtok_r: the Bluetooth worker parses its lists at the same time */
@@ -577,15 +593,26 @@ static void scan(void)
         net[n].saved = atoi(f[3]);
         n++;
     }
+    if (early && !n) return 0;
     pthread_mutex_lock(&W.mu);
     memcpy(W.net, net, (size_t)n * sizeof net[0]);
     W.n_net = n;
     for (int i = 0; i < n; i++) W.net[i].connected = W.st.state == UI_WIFI_CONNECTED && !strcmp(W.net[i].ssid, W.st.ssid);
-    snprintf(W.busy, sizeof W.busy, "%s", "");
-    W.list_wanted = 0;                           /* (it has its list) */
+    if (!early) {
+        snprintf(W.busy, sizeof W.busy, "%s", "");
+        W.list_wanted = 0;                       /* (it has its list) */
+    }
     changed_locked();
     pthread_mutex_unlock(&W.mu);
-    learn_country();                             /* (what was just heard) */
+    if (!early) learn_country();                 /* (what was just heard) */
+    return n > 0;
+}
+
+static void scan(void)
+{
+    LAT("wifi: scan");
+    set_busy("Searching");
+    net_list("scan 4", 0);
 }
 
 /* Which of the networks listed are saved, asked again: after a connect or a
@@ -974,9 +1001,19 @@ static void *worker(void *arg)
             if (wish && !scan_due) {             /* Settings > Wi-Fi is waiting for its list */
                 uint32_t t = clock_ms32();
                 scan_due = 1;
+                early_shown = 0;
+                early_at = 0;
                 /* (no join to wait for, or one whose 5 s are long over: now) */
                 if (!join_until && (!scan_at || t - scan_at < 0x80000000u || scan_at - t > SCAN_AFTER_JOIN_MS))
                     scan_at = t ? t : 1;
+            }
+            /* ...and a join under way holds our scan back (up to 15 s, then 5 s more, then
+             * the scan's 4: "Searching" for 20-30 s after Wi-Fi came on): what wpa_supplicant
+             * heard looking for the saved network, shown meanwhile, once it has heard some */
+            if (scan_due && !early_shown && (join_until || !scan_at || (int32_t)(scan_at - clock_ms32()) > 0) &&
+                (!early_at || clock_ms32() - early_at >= EARLY_EVERY_MS)) {
+                early_at = clock_ms32();
+                early_shown = net_list("results", 1);   /* (none heard yet: again in 2 s) */
             }
             if (scan_due && scan_at && (int32_t)(scan_at - clock_ms32()) <= 0) {
                 scan_due = 0;

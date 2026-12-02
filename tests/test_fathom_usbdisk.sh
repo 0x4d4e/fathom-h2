@@ -17,6 +17,7 @@ rooted $SRC/usr/lib/fathom/card.sh $R/usr/lib/fathom/card.sh -e "$FILE_FOR_DEVIC
 LUN=$R/sys/kernel/config/usb_gadget/fathom/functions/mass_storage.0/lun.0
 STATE=$R/sys/class/udc/13500000.usb/state
 BUSY=$R/var/run/fathom-bootlog.busy
+CONF=$R/sys/kernel/config/usb_gadget/fathom/configs/c.1
 
 # sleep: counted by how long was asked for; st/at.S.N (a script) runs after
 # the Nth sleep of S seconds (the computer ejecting, the cable pulled). They
@@ -58,6 +59,7 @@ fresh() {
     echo "$R/dev/mmcblk0p1 $R/mnt/sd vfat rw 0 0" > $R/proc/mounts
     echo 1048576 > $R/proc/sys/vm/dirty_background_bytes; echo 4194304 > $R/proc/sys/vm/dirty_bytes
     : > $LUN/file; echo configured > $STATE
+    mkdir -p $CONF; ln -s ${LUN%/*} $CONF/mass_storage.0
     printf '#!/bin/sh\n' > $R/mnt/sd/fathom/bin/fathom-player; chmod +x $R/mnt/sd/fathom/bin/fathom-player
 }
 run() { $SH $T/fathom-usbdisk > $T/st/out 2>&1; rc=$?; }
@@ -112,6 +114,12 @@ fresh; echo ": > $LUN/file" > $T/st/at.0.2.2; touch $T/st/real
 run
 wait
 check "the boot report being written: the unmount waits for it" '[ "$(sed -n 1p $T/st/order)" = "report written" ] && [ "$(sed -n 2p $T/st/order)" = umount ] && back'
+
+# 9. The USB port left a DAC (the player stopped in USB DAC mode, its drive function not linked): not lent
+fresh; rm $CONF/mass_storage.0; ln -s $R/sys/kernel/config/usb_gadget/fathom/functions/uac2.0 $CONF/uac2.0
+echo ": > $LUN/file" > $T/st/at.0.2.3            # (if it were lent after all: over, not a loop for good)
+run
+check "the drive function not linked: not lent, and said so" '[ $rc -eq 1 ] && grep -q "isn.t available" $R/tmp/fathom-usbdisk.msg && [ ! -s $LUN/file ] && mounted && [ ! -f $T/st/order ]'
 
 done
 rm -rf $T

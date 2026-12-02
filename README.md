@@ -2,7 +2,7 @@
 
 # Fathom
 
-Latest version: [0.24.2](https://github.com/raparc0r/fathom-h2/releases/tag/v0.24.2) released December 1st 2026
+Latest version: [0.25.0](https://github.com/raparc0r/fathom-h2/releases/tag/v0.25.0) released December 1st 2026
 
 [Features](#features) · [Compatibility](#compatibility) · [Installing](#installing) · [Navigation](#navigation) · [Licence](#licence) · [How it was made](#how-it-was-made)
 

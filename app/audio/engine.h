@@ -46,6 +46,7 @@ typedef struct {
     char           meta_url[512];/* ...and the URL it gives with it (a cover on some stations) */
     /* The signal path: */
     audio_format_t out_fmt;      /* what the output was opened for */
+    unsigned       wire_bits;    /* ...and the bits per sample the device took (0: as asked, or not said) */
     float          gain;         /* the volume's gain (a USB DAC's software volume), 1 = none */
     float          track_gain;   /* the track's levelling, 1 = none */
     float          balance[2];   /* left, right; 1, 1 = centred (or not stereo) */
@@ -86,6 +87,15 @@ typedef struct {
 } engine_track_t;
 void engine_queue_ahead(engine_t *e, const engine_track_t *t, int n);
 void engine_pause(engine_t *e, int on);
+/* Called now and then (player_tick, at least once a second): paused for
+ * longer than ENGINE_PAUSE_SPARE_MS (a file, on an output with an idle hook:
+ * the H2's DAC), what the output has queued is dropped and its memory for it
+ * given back (output.h: idle); the resume goes back to what was heard, as on
+ * an output without a pause of its own. At once if the lock is busy. */
+#define ENGINE_PAUSE_SPARE_MS 30000
+void engine_tick(engine_t *e);
+/* (tests: another length than ENGINE_PAUSE_SPARE_MS) */
+void engine_set_pause_spare_ms(engine_t *e, uint32_t ms);
 void engine_stop(engine_t *e);                                      /* a stream disconnects */
 void engine_seek_ms(engine_t *e, uint32_t ms);
 void engine_set_gain(engine_t *e, float gain);                      /* 1.0 = bit-perfect */
@@ -112,6 +122,18 @@ void engine_set_fade(engine_t *e, float fade);
  * position and length stay the track's own. */
 void engine_set_speed(engine_t *e, int speed_pct);
 void engine_status(engine_t *e, eng_status_t *st);
+/* The same, 0; or -1 at once, nothing filled in, while the engine's thread is
+ * busy with it (starting a track in another format: dropping what's queued,
+ * reopening the output, 0.3 to 0.5 s over Bluetooth). For the player's tick,
+ * which asks again at the next one rather than holding up the UI (the
+ * owner's report: the slide to Now Playing stalled that long). */
+int engine_status_try(engine_t *e, eng_status_t *st);
+/* The spectrum meter: on while a screen shows one (fed what is written to the
+ * output; off, nothing is measured). engine_meter: its METER_BANDS bands
+ * (audio/meter.h, 0..255) for what is being heard now; 1, or 0 when there's
+ * nothing to show (paused, stopped, DSD over PCM, nothing yet). */
+void engine_meter_on(engine_t *e, int on);
+int engine_meter(engine_t *e, uint8_t *out);
 /* What the output runs at now (its describe(); "" when it's closed). */
 void engine_describe_output(engine_t *e, char *out, int cap);
 /* The calling thread first in line for the CPU (1: audio's playback threads)
@@ -120,8 +142,9 @@ void audio_thread_priority(int on);
 
 /* Move playback to another device: waits for the write in progress, closes the
  * output, calls change(output ctx, arg) (e.g. out_alsa_set_device), and reopens
- * it for the current track. Audio still queued on the old device is dropped;
- * the play/pause state is kept. */
+ * it for the current track. Audio still queued on the old device is dropped,
+ * and played again on the new one, from what was heard; the play/pause state
+ * is kept. */
 void engine_switch_output(engine_t *e, void (*change)(void *out_ctx, void *arg), void *arg);
 
 #endif

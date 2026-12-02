@@ -22,7 +22,12 @@
 typedef struct { char *key, *value; } entry_t;
 static entry_t *g_e;
 static int g_n, g_cap, g_dirty;
-static int g_short;          /* an entry couldn't be held (out of memory): never save over the file */
+/* The file couldn't be read whole: never saved over. SHORT_READ (a read or an
+ * open that failed, an entry that couldn't be held for want of memory) is
+ * tried again at each save, and merged once it reads; SHORT_SIZE (far bigger
+ * than settings are: damaged) never. */
+enum { SHORT_NO, SHORT_READ, SHORT_SIZE };
+static int g_short;
 static unsigned g_changed_ms;
 static unsigned g_retry_ms;  /* after an autosave that failed: no other try sooner than this (0: none failed) */
 static char g_path[512];
@@ -67,27 +72,32 @@ static int put(const char *key, const char *value)
     return 0;
 }
 
-int settings_load(const char *path)
+/* The file's entries put in the table. Merging (a file that couldn't be read
+ * whole at the load, read again), only the keys the table hasn't: those it has
+ * were set this session, or read from the file at the load (the same value).
+ * (Merging never replaces a value: settings_get's pointers stay good.)
+ * SHORT_NO, or what kept it from being read whole. */
+static int read_file(const char *path, int merge)
 {
-    snprintf(g_path, sizeof g_path, "%s", path);
-    clear();
-    g_dirty = g_short = 0;
-    g_retry_ms = 0;
     FILE *f = fopen(path, "re");
     if (!f) {
         /* None yet (a first start): the defaults. There but unreadable (the
          * card's reads failing, no memory, no handles): not to be taken for
          * none, or the next save would write a file with only what was set
-         * since, over the owner's settings. Nothing is saved this session. */
-        if (errno != ENOENT) g_short = 1;
-        return 0;
+         * since, over the owner's settings. (Gone when read again: not taken
+         * for none either.) */
+        return errno == ENOENT && !merge ? SHORT_NO : SHORT_READ;
     }
     struct stat st;
-    if (fstat(fileno(f), &st) || st.st_size > SETTINGS_MAX) {
+    if (fstat(fileno(f), &st)) {
         fclose(f);
-        g_short = 1;
-        return 0;
+        return SHORT_READ;
     }
+    if (st.st_size > SETTINGS_MAX) {
+        fclose(f);
+        return SHORT_SIZE;
+    }
+    int got = SHORT_NO;
     char *line = NULL;
     size_t cap = 0;
     int first = 1;
@@ -100,15 +110,44 @@ int settings_load(const char *path)
         if (!eq) continue;
         *eq = '\0';
         char *k = trim(s), *v = trim(eq + 1);
-        if (!*k) continue;
-        if (put(k, v)) g_short = 1;
+        if (!*k || (merge && find(k) >= 0)) continue;
+        if (put(k, v)) got = SHORT_READ;
     }
     /* Ended by a read that failed (the card, no memory for a line), not by
      * the file's end: what was read is not all of it, so it is not saved over. */
-    if (ferror(f) || !feof(f)) g_short = 1;
+    if (ferror(f) || !feof(f)) got = SHORT_READ;
     free(line);
     fclose(f);
+    return got;
+}
+
+int settings_load(const char *path)
+{
+    snprintf(g_path, sizeof g_path, "%s", path);
+    clear();
+    g_dirty = 0;
+    g_retry_ms = 0;
+    g_short = read_file(path, 0);
+    if (g_short) fprintf(stderr, "settings: %s couldn't be %s: changes not saved until it can\n", path,
+                         g_short == SHORT_SIZE ? "used (far too big)" : "read");
     return 0;
+}
+
+/* A file that couldn't be read whole at the load: read again, and merged.
+ * 0 once it has been (or it was all along). */
+static int read_again(void)
+{
+    if (g_short != SHORT_READ || !g_path[0]) return g_short ? -1 : 0;
+    if (read_file(g_path, 1)) return -1;
+    g_short = SHORT_NO;
+    fprintf(stderr, "settings: %s read now: saved as usual\n", g_path);
+    return 0;
+}
+
+int settings_unsaved(void)
+{
+    read_again();
+    return g_short != SHORT_NO;
 }
 
 const char *settings_get(const char *key, const char *def)
@@ -135,6 +174,25 @@ void settings_set(const char *key, const char *value)
     g_changed_ms = 0;   /* settings_autosave() starts its quiet period from here */
 }
 
+int settings_replace(const char *prefix, const char *from, const char *to)
+{
+    size_t pl = strlen(prefix);
+    int changed = 0;
+    for (int i = 0; i < g_n; i++) {
+        if (strncmp(g_e[i].key, prefix, pl) || strcmp(g_e[i].value, from)) continue;
+        char *v = strdup(to);
+        if (!v) continue;
+        free(g_e[i].value);
+        g_e[i].value = v;
+        changed++;
+    }
+    if (changed) {
+        g_dirty = 1;
+        g_changed_ms = 0;
+    }
+    return changed;
+}
+
 void settings_set_int(const char *key, int value)
 {
     char v[16];
@@ -145,7 +203,7 @@ void settings_set_int(const char *key, int value)
 int settings_save(void)
 {
     if (!g_dirty || !g_path[0]) return 0;
-    if (g_short) return -1;
+    if (read_again()) return -1;
     char tmp[600];
     snprintf(tmp, sizeof tmp, "%s.tmp", g_path);
     FILE *f = fopen(tmp, "we");

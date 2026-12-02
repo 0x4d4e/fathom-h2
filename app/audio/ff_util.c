@@ -143,13 +143,22 @@ int ff_to_s32(const AVFrame *f, int ch, int32_t *out)
 
 static char g_ca_file[512];
 
+/* (kept whether or not it can be read now: a bundle missing at the start and
+ * put back later is used from then on) */
 void ff_set_ca_file(const char *path)
 {
-    snprintf(g_ca_file, sizeof g_ca_file, "%s", path && !access(path, R_OK) ? path : "");
+    snprintf(g_ca_file, sizeof g_ca_file, "%s", path ? path : "");
+    if (path && access(path, R_OK))
+        fprintf(stderr, "tls: %s can't be read: no secure connection can be made\n", path);
 }
 
-/* Always checked: without the bundle nothing verifies, so HTTPS fails
- * rather than trusting whoever answers (updates are installed from it). */
+/* Always checked, and failing closed by construction: FFmpeg's tls_mbedtls
+ * verifies nothing at all (VERIFY_NONE) when it's given no ca_file, whatever
+ * tls_verify says, and only mbedTLS's later verify result stood between that
+ * and trusting whoever answers (updates are installed from it). So a ca_file
+ * is always given: the bundle's path, or with none set one that can't exist,
+ * and a bundle that can't be read or parsed fails the connection there. */
+#define NO_CA_FILE "/dev/null/no-certificate-bundle"
 static void (*g_before_net)(void);
 
 void ff_set_before_net(void (*fn)(void)) { g_before_net = fn; }
@@ -157,7 +166,7 @@ void ff_set_before_net(void (*fn)(void)) { g_before_net = fn; }
 void ff_tls_options(AVDictionary **opt)
 {
     if (g_before_net) g_before_net();
-    if (g_ca_file[0]) av_dict_set(opt, "ca_file", g_ca_file, 0);
+    av_dict_set(opt, "ca_file", g_ca_file[0] ? g_ca_file : NO_CA_FILE, 0);
     av_dict_set(opt, "tls_verify", "1", 0);
 }
 

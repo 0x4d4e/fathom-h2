@@ -18,6 +18,7 @@
 
 #include "net/http.h"
 #include "net/json.h"
+#include "net/neturl.h"
 
 /* The directory's servers, tried in turn from the one that answered last.
  * all.api is the project's own round-robin name for whichever servers are up
@@ -102,13 +103,9 @@ static void tidy(char *s)
     *w = '\0';
 }
 
-static int stream_url(const char *u)
-{
-    if (strncmp(u, "http://", 7) && strncmp(u, "https://", 8)) return 0;
-    for (const char *c = u; *c; c++)
-        if ((unsigned char)*c <= ' ' || *c == '|') return 0;   /* ('|' ends the address in radio.txt) */
-    return 1;
-}
+/* (net_url_ok: '|' ends the address in radio.txt, a line break the station;
+ * one too long to keep whole isn't the station's) */
+static int stream_url(const char *u) { return net_url_ok(u, sizeof ((radio_station_t *)0)->url, 0); }
 
 static void member_str(json_t o, const char *name, char *out, size_t cap)
 {
@@ -156,7 +153,7 @@ int rdir_parse_stations(const char *text, size_t len, radio_station_t *st, rdir_
         if (json_member(o, "lastcheckok", &v) && !json_bool(v, 1)) continue;
         member_str(o, "url_resolved", url, sizeof url);   /* the stream, playlists resolved */
         if (!stream_url(url)) member_str(o, "url", url, sizeof url);
-        if (!stream_url(url) || strlen(url) >= sizeof st[0].url) continue;
+        if (!stream_url(url)) continue;
         int dup = 0;
         for (int i = 0; i < n && !dup; i++) dup = !strcmp(st[i].url, url);
         if (dup) continue;                   /* the directory lists some stations twice */
@@ -250,17 +247,7 @@ int rdir_parse_countries(const char *text, size_t len, rdir_country_t *out, int 
 }
 
 /* A query's text, percent-encoded. */
-static void encode(char *out, size_t cap, const char *s)
-{
-    static const char HEX[] = "0123456789ABCDEF";
-    size_t n = 0;
-    for (; *s && n + 4 < cap; s++) {
-        unsigned char c = (unsigned char)*s;
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out[n++] = (char)c;
-        else { out[n++] = '%'; out[n++] = HEX[c >> 4]; out[n++] = HEX[c & 15]; }
-    }
-    out[n] = '\0';
-}
+static void encode(char *out, size_t cap, const char *s) { net_url_put(out, 0, cap, s, 0); }
 
 void rdir_stations_url(char *out, size_t cap, const char *server, const rdir_query_t *q)
 {

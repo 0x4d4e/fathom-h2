@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "net/json.h"
+#include "net/neturl.h"
 #include "net/sha256.h"
 #include "net/unzip.h"
 
@@ -87,7 +88,7 @@ int update_parse_release(const char *json, size_t len, update_release_t *r)
     if (json_member(root, "draft", &v) && json_bool(v, 0)) return -1;
     if (json_member(root, "prerelease", &v) && json_bool(v, 0)) return -1;
     int ver[3];
-    if (update_parse_version(r->tag, ver) != 0) return -1;
+    if (update_parse_version(r->tag, ver) != 0 || !net_name_ok(r->tag)) return -1;   /* ("v1.0.0+" and anything: kept in the settings) */
     if (!json_member(root, "assets", &assets) || json_type(assets) != JSON_ARRAY) return -1;
     /* Each release carries the zip twice, byte for byte: fathom-h2-VERSION.zip
      * for people, OTA_fathom-h2-VERSION for this updater, so GitHub's download
@@ -101,7 +102,7 @@ int update_parse_release(const char *json, size_t len, update_release_t *r)
     while (json_next(assets, &at, &a)) {
         char name[128], url[512], state[32] = "", digest[80] = "";
         if (!json_member(a, "name", &v) || json_string(v, name, sizeof name) <= 0) continue;
-        if (strchr(name, '/')) continue;                              /* (it names a file in the stage) */
+        if (!net_name_ok(name)) continue;                             /* (it names a file in the stage) */
         int score = !strcmp(name, ota) ? 3 : !strcmp(name, want) ? 2 : !strncmp(name, "fathom-h2-", 10) && has_suffix(name, ".zip") ? 1 : 0;
         if (score <= best) continue;
         if (json_member(a, "state", &v)) json_string(v, state, sizeof state);
@@ -111,9 +112,14 @@ int update_parse_release(const char *json, size_t len, update_release_t *r)
         if (size <= 0) continue;
         if (json_member(a, "digest", &v)) json_string(v, digest, sizeof digest);
         int has_digest = !strncmp(digest, "sha256:", 7) && strlen(digest) == 7 + 64;
-        /* Over HTTPS; plain http only with GitHub's digest to check it by
-         * (a release served from a computer, for testing) */
-        if (strncmp(url, "https://", 8) && !(has_digest && !strncmp(url, "http://", 7))) continue;
+        /* Over HTTPS. Plain http only for a release served from a computer
+         * for testing (update.api set to it): with a digest, and from a host
+         * on the home network or the USB link (10.42.0.2), never one out on
+         * the internet, where the digest, sent over the same plain http,
+         * would prove nothing to anyone on the path. */
+        if (!net_url_ok(url, sizeof r->url, 0)) continue;
+        int test_server = has_digest && !strncmp(url, "http://", 7) && !net_host_public(url, 1);
+        if (strncmp(url, "https://", 8) && !test_server) continue;
         best = score;
         snprintf(r->asset, sizeof r->asset, "%s", name);
         snprintf(r->url, sizeof r->url, "%s", url);
@@ -140,8 +146,17 @@ const char *update_error_text(int err)
     case UPDATE_ERR_WRITE: return N_("Couldn't write to the card");
     case UPDATE_ERR_INSTALL: return N_("Couldn't install the update");
     case UPDATE_ERR_CANCELLED: return N_("Update cancelled");
+    case UPDATE_ERR_TOO_LONG: return N_("GitHub's answer was too long to read");
     default: return N_("Couldn't update");
     }
+}
+
+int update_check_error(long n)
+{
+    if (n > 0) return UPDATE_OK;
+    if (n == 0) return UPDATE_ERR_ANSWER;
+    if (n == -2) return UPDATE_ERR_TOO_LONG;
+    return UPDATE_ERR_NET;
 }
 
 /* ---------- files ---------- */
@@ -301,7 +316,7 @@ static int zip_top(zip_t *z, char *top, size_t cap)
     return r == 0 && top[0] ? 0 : -1;
 }
 
-int64_t update_stage_needs(const char *zip_path, long cluster, int64_t kernel_size)
+int64_t update_stage_needs(const char *zip_path, long cluster, int64_t kept_size)
 {
     zip_t z;
     char top[160], sd[200];
@@ -316,7 +331,7 @@ int64_t update_stage_needs(const char *zip_path, long cluster, int64_t kernel_si
         if (!strncmp(e.name, sd, sl))       /* a folder takes a cluster for its entries */
             need += e.dir ? cluster : ((int64_t)e.usize + cluster - 1) / cluster * cluster;
     zip_close(&z);
-    return need + (kernel_size + cluster - 1) / cluster * cluster + (1 << 20);   /* + uImage.prev, a margin */
+    return need + (kept_size + cluster - 1) / cluster * cluster + (1 << 20);   /* + uImage.prev and fathom-player.prev, a margin */
 }
 
 /* ---------- staging ---------- */
@@ -586,10 +601,27 @@ static int marker_has(const char *path, const char *word)
     return has;
 }
 
+/* The new player's mark (fathom/player-new): the release's name (READY's,
+ * "fathom-h2-0.26.0"), for the message if it has to go. */
+static void mark_new_player(const char *stage, const char *path)
+{
+    char ready[1024], text[200] = "";
+    snprintf(ready, sizeof ready, "%s/READY", stage);
+    FILE *f = fopen(ready, "re");
+    if (f) {
+        if (!fgets(text, sizeof text - 1, f)) text[0] = '\0';
+        fclose(f);
+    }
+    text[strcspn(text, "\r\n")] = '\0';
+    strcat(text, "\n");
+    if (write_marker(path, text)) fprintf(stderr, "update: can't mark the new player: %s\n", strerror(errno));
+}
+
 int update_install(const char *card, const char *stage)
 {
     char sd[1024], mark[1024], kernel[1024], now[1024], prev[1024];
     char mods[1024], mods_prev[1024], new_mods[1024], boot_new[1024];
+    char player[1024], player_prev[1024], new_player[1024], player_mark[1024];
     snprintf(sd, sizeof sd, "%s/sd", stage);
     snprintf(mark, sizeof mark, "%s/INSTALLING", stage);
     snprintf(kernel, sizeof kernel, "%s/sd/uImage", stage);
@@ -599,7 +631,11 @@ int update_install(const char *card, const char *stage)
     snprintf(mods_prev, sizeof mods_prev, "%s/fathom/wifi/modules.prev", card);
     snprintf(new_mods, sizeof new_mods, "%s/sd/fathom/wifi/modules", stage);
     snprintf(boot_new, sizeof boot_new, "%s/fathom/boot-new", card);
-    int kept = 0;
+    snprintf(player, sizeof player, "%s/fathom/bin/fathom-player", card);
+    snprintf(player_prev, sizeof player_prev, "%s/fathom/bin/fathom-player.prev", card);
+    snprintf(new_player, sizeof new_player, "%s/sd/fathom/bin/fathom-player", stage);
+    snprintf(player_mark, sizeof player_mark, "%s/fathom/player-new", card);
+    int kept = 0, player_kept = 0;
     if (!file_exists(mark)) {
         char ready[1024];
         snprintf(ready, sizeof ready, "%s/READY", stage);
@@ -624,15 +660,41 @@ int update_install(const char *card, const char *stage)
             fprintf(stderr, "update: can't keep the old modules: %s\n", strerror(errno));
             return full ? UPDATE_ERR_SPACE : UPDATE_ERR_INSTALL;
         }
-        if (write_marker(mark, kept ? "installing\nkept\n" : "installing\n")) return UPDATE_ERR_INSTALL;
+        /* The player replaced, kept as fathom-player.prev: S90fathom puts it
+         * back if the new one can't start (fathom/player-new, below). Copied
+         * before anything moves, as the kernel is: once the new one is in,
+         * the old one is gone. */
+        if (file_exists(new_player) && file_exists(player)) {
+            if (copy_file(player, player_prev)) {
+                int full = errno == ENOSPC || errno == EDQUOT;
+                fprintf(stderr, "update: can't keep the old player: %s\n", strerror(errno));
+                return full ? UPDATE_ERR_SPACE : UPDATE_ERR_INSTALL;
+            }
+            player_kept = 1;
+        }
+        char text[64];
+        snprintf(text, sizeof text, "installing\n%s%s", kept ? "kept\n" : "", player_kept ? "player\n" : "");
+        if (write_marker(mark, text)) return UPDATE_ERR_INSTALL;
     } else {
         kept = marker_has(mark, "kept");
+        player_kept = marker_has(mark, "player");
     }
     sync();
     /* Everything but the kernel: the new modules can't be loaded by the old
      * kernel, but nothing loads them before the restart, and a cut-short
      * install is finished at the next start (update_resume). (No sd/ left:
      * cut short while the stage was being removed, all of it installed.) */
+    if (file_exists(new_player)) {
+        /* The new player marked before it's in place: it removes the mark
+         * once it reaches its main loop (device/updates.c, player_started);
+         * until then, three quick exits and S90fathom puts fathom-player.prev
+         * back. Only when this install kept the old one: an install begun by
+         * a player from before (no "player" in its marker) may have moved the
+         * new one in already, and the card's is then no "previous". A mark
+         * left from an earlier install goes (its .prev isn't the one before). */
+        if (player_kept) mark_new_player(stage, player_mark);
+        else unlink(player_mark);
+    }
     if (file_exists(sd) && move_tree(sd, card, "")) return UPDATE_ERR_INSTALL;
     sync();
     if (file_exists(kernel)) {

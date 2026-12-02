@@ -1,0 +1,293 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Hifi system's Now Playing: the whole front panel. In the display window
+; RANDOM, REPEAT and FAV along the top (lit as they come on), with the status
+; icons and the battery; the cover and the song in the display's letters, the
+; spectrum meter in its amber brackets (the music itself, measured as heard), the time large and the format beside it; under the window
+; the buttons, their LEDs lit for PLAY, STOP or PAUSE (PREV and NEXT a moment at
+; a skip, and while held to wind), the next song, and the
+; volume knob, its dot turned with the volume and its number in it (Fathom's
+; volume pop-up doesn't come over this screen).
+[layout]
+format = 1
+
+[screen]
+bg = surface
+image = panel.png
+header = hide
+volume = layout                ; the knob turns with the volume and says it: no pop-up over it
+
+; ---- the indicators: unlit segments, lit as their state comes on
+[text ind_random]
+x = 18
+y = 9
+text = RANDOM
+face = extra
+font = 18
+color = #12313F
+color.shuffle = #4FD2FF
+
+[text ind_repeat]
+x = 70
+y = 9
+text = REPEAT
+text.repeat_one = REPEAT 1
+face = extra
+font = 18
+color = #12313F
+color.repeat = #4FD2FF
+color.repeat_one = #4FD2FF
+
+[text battery]
+right = 18
+y = 9
+text = {battery}
+face = extra
+font = 18
+color = #4FD2FF
+color.charging = #FFA23A
+color.low_battery = danger
+
+[icons status]                 ; the status icons, but not what plays: the buttons' LEDs say it
+y = 8                          ; (their middle, 18, on the words' middle)
+h = 20
+left_of = battery
+space = 6
+hide = play
+
+[text ind_fav]
+x = 136
+y = 9
+text = FAV
+face = extra
+font = 18
+color = #12313F
+color.favourite = #FFA23A
+
+; ---- the song
+[cover art]
+x = 18
+y = 36
+size = 56
+radius = 0
+shadow = none
+pause = yes
+bg = #12313F
+color = #4FD2FF
+
+[text title]
+x = 86
+y = 30
+w = 218
+text = {title}
+face = extra
+font = 30
+case = upper
+color = #4FD2FF
+overflow = scroll
+
+[text artist]
+x = 86
+y = 58
+w = 218
+text = {artist}
+face = extra
+font = 24
+color = artist
+overflow = scroll
+
+[text album]
+x = 86
+y = 78
+w = 218
+text = {album}
+face = extra
+font = 22
+color = album
+overflow = scroll
+
+; ---- the spectrum meter, the time and the format
+[meter spectrum]               ; the music as it is heard, bass to treble: ten bars of ten segments
+x = 21
+y = 106
+w = 68
+h = 39
+bars = 10
+segments = 10
+gap = 2
+color = #4FD2FF
+bg = #12313F
+
+[text time]
+x = 100
+y = 96
+w = 150
+text = {position}
+face = extra
+font = 56
+color = #4FD2FF
+
+[text codec]
+x = 252
+y = 95
+text = {codec}
+face = extra
+font = 22
+color = #FFA23A
+
+[text state]                   ; on the radio, where the bar is: Live, Connecting ...
+x = 100
+y = 143
+w = 146
+text = {state}
+face = extra
+font = 18
+case = upper
+color = #FFA23A
+when = radio
+
+[text rate]
+x = 252
+y = 112
+text = {rate} kHz
+face = extra
+font = 18
+color = #6FA9C0
+when = !radio
+
+[text hires]
+x = 252
+y = 126
+text = HI-RES
+face = extra
+font = 18
+color = #12313F
+color.hires = #FFA23A
+when = !radio
+
+[progress tape]
+x = 100
+y = 151
+w = 146
+h = 5
+style = segments
+segments = 34
+gap = 1
+color = #4FD2FF
+bg = #12313F
+marker = yes
+marker_color = #FFA23A
+when = !radio
+
+; ---- under the window: the LED lit while it plays, and the buttons' printed names
+[image led_prev]                 ; the LEDs: PREV and NEXT a moment at a skip, and while held to wind
+x = 21
+y = 169
+file = led-on.png
+when = prev_key
+
+[image led_next]
+x = 113
+y = 169
+file = led-on.png
+when = next_key
+
+[image led_play]                 ; PLAY while it plays, STOP with nothing playing, PAUSE paused
+x = 67
+y = 169
+file = led-on.png
+when = playing
+
+[image led_stop]
+x = 159
+y = 169
+file = led-on.png
+when = stopped
+
+[image led_pause]
+x = 205
+y = 169
+file = led-on.png
+when = paused
+
+[text b1]
+x = 5
+y = 197
+w = 46
+align = center
+text = PREV
+font = 15
+color = #9C9C9C
+
+[text b2]
+x = 51
+y = 197
+w = 46
+align = center
+text = PLAY
+font = 15
+color = #9C9C9C
+
+[text b3]
+x = 97
+y = 197
+w = 46
+align = center
+text = NEXT
+font = 15
+color = #9C9C9C
+
+[text b4]
+x = 143
+y = 197
+w = 46
+align = center
+text = STOP
+font = 15
+color = #9C9C9C
+
+[text b5]
+x = 189
+y = 197
+w = 46
+align = center
+text = PAUSE
+font = 15
+color = #9C9C9C
+
+[text next]                    ; the next song, under the buttons
+x = 6
+y = 217
+w = 238
+text = {next}
+font = 15
+color = #8A8A8A
+overflow = scroll
+
+[dial knob]                    ; the knob's lit mark, turned with the volume, at every step
+x = 262
+y = 192
+size = 38
+source = volume
+dot = 4
+color = #FF4078
+
+[text level]                   ; the volume's number, in the knob
+x = 256
+y = 199
+w = 52
+h = 25
+align = center
+valign = caps
+text = {volume}
+font = 15                      ; (the buttons' printed names' letters)
+color = #CFCFCF
+
+[text volume]
+x = 248
+y = 166
+w = 68
+align = center
+text = VOLUME
+font = 15
+color = #9C9C9C

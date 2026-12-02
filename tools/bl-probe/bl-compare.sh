@@ -9,7 +9,7 @@
 #     sh bl-compare.sh 10k [SCALE]       switch to one (SCALE: duty x SCALE, default 1)
 #     sh bl-compare.sh tour [SECONDS]    each setting in turn (default 20 s), then back
 #     sh bl-compare.sh status            what's running, and the registers
-#     sh bl-compare.sh off               back to the kernel's own setting (20 us, 50 kHz)
+#     sh bl-compare.sh off               back to the kernel's own setting (5 us, 200 kHz)
 #     sh bl-compare.sh pmic [SECONDS]    log the PMIC (charger, power path, VBUS/VSYS/VBAT)
 #                                        every second, detached, to pmic-TIME.txt here:
 #                                        unplug USB meanwhile to compare battery and USB
@@ -27,9 +27,13 @@ logf=/tmp/bl-follow.log
 # name period_ns source what
 settings() {
     cat <<'EOF'
-33k   30000   pclk  33.3 kHz from PCLK (Fathom's kernel before 50 kHz)
+33k   30000   pclk  33.3 kHz from PCLK (Fathom's kernel at first)
 stock 30000   ext   the stock firmware's own: 33.3 kHz from the 24 MHz clock
-50k   20000   pclk  now: Fathom's kernel (50 kHz); a control, should look the same as off
+50k   20000   pclk  50 kHz (Fathom's kernel from 0.13.0 to 0.23.0)
+66k   15000   pclk  66.7 kHz (low levels may look dimmer, or go dark: try a SCALE above 1)
+80k   12500   pclk  80 kHz (the same)
+100k  10000   pclk  100 kHz (the same)
+200k  5000    pclk  now: Fathom's kernel (200 kHz); a control, should look the same as off
 25k   40000   pclk  25 kHz
 20k   50000   pclk  20 kHz (the lowest above hearing)
 10k   100000  pclk  10 kHz (may whine)
@@ -105,7 +109,7 @@ case "${1:-}" in
         ;;
     tour)
         secs=${2:-20}
-        for n in 33k 25k 20k 10k 5k 2k 50k stock; do
+        for n in 33k 25k 20k 10k 5k 2k 50k 66k 80k 100k 200k stock; do
             start $n 1
             sleep "$secs"
         done

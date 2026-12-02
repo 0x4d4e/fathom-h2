@@ -22,6 +22,7 @@
 
 #include "audio/alsa_hw.h"
 #include "audio/output.h"
+#include "audio/pcm.h"
 #include "audio/pcmring.h"
 #include "core/lat.h"
 
@@ -41,7 +42,10 @@ typedef struct {
     unsigned long lat_thr, lat_queued;   /* the start threshold, and frames written since the prepare (up
                                          * to it): below it the PCM hasn't started, nothing's been heard */
     pcmring_t hist;             /* what was last written, for a_flush_soft (up to the buffer, 256 KB at most) */
+    unsigned hist_cap, hist_fb; /* ...its size for this open (0: none, DoP), to make it again after a_idle */
     int soft_tail;              /* a soft flush left a tail playing: an underrun after it is its end */
+    uint32_t rng;               /* the dither's, for a deeper source on a 16-bit-only device */
+    int no_history;             /* out_alsa_set_history(0): no copy kept (nothing calls flush_soft) */
 } alsa_out_t;
 
 #define HIST_MAX_BYTES (256 * 1024)
@@ -177,7 +181,10 @@ static int a_open(void *ctx, const audio_format_t *fmt)
         unsigned max = (fmt->stream ? HIST_MAX_BYTES : OWN_DAC_BYTES) / fb;
         unsigned cap = a->buffer < max ? a->buffer : max;
         pcmring_free(&a->hist);
-        if (!fmt->dop) pcmring_init(&a->hist, cap, fb);   /* (DoP: never faded, its markers would go) */
+        /* (DoP: never faded, its markers would go) */
+        a->hist_cap = fmt->dop || a->no_history ? 0 : cap;
+        a->hist_fb = fb;
+        if (a->hist_cap) pcmring_init(&a->hist, cap, fb);
         a->soft_tail = 0;
     }
 
@@ -228,9 +235,15 @@ static const void *convert(alsa_out_t *a, const int32_t *in, long frames)
         a->conv = p;
         a->conv_cap = need;
     }
-    if (a->format == SNDRV_PCM_FORMAT_S16_LE) {
+    if (a->format == SNDRV_PCM_FORMAT_S16_LE && a->fmt.bits && a->fmt.bits <= 16) {
         int16_t *o = a->conv;
-        for (size_t i = 0; i < n; i++) o[i] = (int16_t)(in[i] >> 16);
+        for (size_t i = 0; i < n; i++) o[i] = (int16_t)(in[i] >> 16);   /* a 16-bit source: bit for bit */
+    } else if (a->format == SNDRV_PCM_FORMAT_S16_LE) {
+        /* deeper (a 24-bit or lossy file, or one the gain or the EQ changed) on
+         * a device that takes 16 bits only: dithered, not cut off. (Never the
+         * H2's own DAC, which takes 24.) */
+        int16_t *o = a->conv;
+        for (size_t i = 0; i < n; i++) o[i] = pcm_to16_dither(in[i], &a->rng);
     } else if (a->format == SNDRV_PCM_FORMAT_S24_LE) {
         int32_t *o = a->conv;
         for (size_t i = 0; i < n; i++) o[i] = in[i] >> 8;   /* low 24 bits, sign-extended */
@@ -400,6 +413,27 @@ static void a_pause(void *ctx, int on)
     a->paused = 0;
 }
 
+/* A long pause (output.h: idle): the copy of what was queued and the
+ * conversion buffer given back, the queue having been dropped; made again
+ * before the next write. A skip right after the resume fades over what has
+ * been written since (the copy fills again as the queue does). */
+static int a_idle(void *ctx, int what)
+{
+    alsa_out_t *a = ctx;
+    if (what == OUT_IDLE_ASK) return a->fd >= 0 && (a->hist.buf || a->conv);
+    if (what == OUT_IDLE_FREE) {
+        pcmring_free(&a->hist);
+        free(a->conv);
+        a->conv = NULL;
+        a->conv_cap = 0;
+        a->soft_tail = 0;
+        return 1;
+    }
+    /* OUT_IDLE_BACK: (without memory for it: a skip drops the queue as a flush does) */
+    if (a->fd >= 0 && a->hist_cap && !a->hist.buf) pcmring_init(&a->hist, a->hist_cap, a->hist_fb);
+    return 1;
+}
+
 static void a_describe(void *ctx, char *out, int cap)
 {
     alsa_out_t *a = ctx;
@@ -413,7 +447,12 @@ void out_alsa_set_device(void *ctx, void *device)
     snprintf(a->dev, sizeof a->dev, "%s", (const char *)device);
 }
 
-static int a_can_cut(void *ctx) { (void)ctx; return 1; }
+
+static unsigned a_wire_bits(void *ctx)
+{
+    alsa_out_t *a = ctx;
+    return a->fd < 0 ? 0 : a->format == SNDRV_PCM_FORMAT_S16_LE ? 16 : a->format == SNDRV_PCM_FORMAT_S32_LE ? 32 : 24;
+}
 
 static long a_join_depth(void *ctx)
 {
@@ -428,10 +467,18 @@ int out_alsa_create(audio_output_t *out, const char *device)
     if (!a) return -1;
     snprintf(a->dev, sizeof a->dev, "%s", device ? device : "/dev/snd/pcmC0D0p");
     a->fd = -1;
+    a->rng = 0x9e3779b9u;
     if (access(a->dev, W_OK)) { free(a); return -1; }
-    *out = (audio_output_t){a_open, a_write, a_delay, a_drain, a_flush, a_pause, a_close, a_describe, a, NULL, a_can_cut,
-                            a_flush_soft, a_join_depth};
+    *out = (audio_output_t){.open = a_open, .write = a_write, .delay = a_delay, .drain = a_drain, .flush = a_flush,
+                            .pause = a_pause, .close = a_close, .describe = a_describe, .ctx = a,
+                            .flush_soft = a_flush_soft, .join_depth = a_join_depth,
+                            .wire_bits = a_wire_bits, .idle = a_idle};
     return 0;
+}
+
+void out_alsa_set_history(void *ctx, int on)
+{
+    ((alsa_out_t *)ctx)->no_history = !on;
 }
 
 void out_alsa_set_tap(void *ctx, FILE *f)

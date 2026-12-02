@@ -1,0 +1,38 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+;
+; Fathom's own lists: every list of the interface, and Home. A theme with no
+; list.layout of its own gets this one; one with a home.layout gives Home rows
+; of its own. Copy it into your theme's folder to start from it (THEMES.md,
+; "Layouts").
+;
+; A list's layout says how many rows a screen has and what a row's own parts
+; look like. What is in a row (its name, a value at its right, an icon, a
+; cover, the mark of what is playing) is placed by Fathom. Boxes and pictures
+; may be added to every row: [box name] and [image name], placed in the row's
+; cell, which is 320 px wide and as high as from one row to the next.
+
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[list]
+rows = 5
+gap = 4
+margin = 6
+font = body
+value_font = value
+color = text
+value_color = text_muted
+icon_color = text_muted
+mark_color = signal
+selected_color = select_fg
+
+; The highlight on the selected row: as the theme's [shape] says (a pill inside
+; the margins, or a bar from edge to edge), in the theme's colours
+[selection]
+style = theme
+bg = select_bg
+radius = theme

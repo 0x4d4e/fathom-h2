@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <libavutil/dict.h>
 #include <mbedtls/x509_crt.h>
 
 #include "audio/ff_util.h"
@@ -187,6 +188,33 @@ int main(void)
     for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
     s = stats();
     CHECK(s.parses == before + 1 && s.lent == 0 && s.chains == 1);
+
+    /* what every HTTPS connection is given (ff_tls_options): always a
+     * ca_file, so a bundle missing (at the start or since) fails the
+     * connection at its parse rather than leaving FFmpeg with none */
+    AVDictionary *opt = NULL;
+    ff_tls_options(&opt);
+    AVDictionaryEntry *ca = av_dict_get(opt, "ca_file", NULL, 0), *vf = av_dict_get(opt, "tls_verify", NULL, 0);
+    CHECK(ca && !strcmp(ca->value, bundle) && vf && !strcmp(vf->value, "1"));
+    av_dict_free(&opt);
+    char gone[320];
+    snprintf(gone, sizeof gone, "%s/missing.pem", dir);
+    ff_set_ca_file(gone);                /* missing when set: still given */
+    ff_tls_options(&opt);
+    ca = av_dict_get(opt, "ca_file", NULL, 0);
+    CHECK(ca && !strcmp(ca->value, gone) && !strcmp(ff_ca_file(), gone));
+    mbedtls_x509_crt_init(&a);
+    CHECK(mbedtls_x509_crt_parse_file(&a, ca->value) != 0);
+    mbedtls_x509_crt_free(&a);
+    av_dict_free(&opt);
+    ff_set_ca_file(NULL);                /* none set at all: one that can't be read */
+    ff_tls_options(&opt);
+    ca = av_dict_get(opt, "ca_file", NULL, 0);
+    CHECK(ca && ca->value[0] && access(ca->value, R_OK) != 0);
+    mbedtls_x509_crt_init(&a);
+    CHECK(ca && mbedtls_x509_crt_parse_file(&a, ca->value) != 0);
+    mbedtls_x509_crt_free(&a);
+    av_dict_free(&opt);
 
     mbedtls_x509_crt_free(&ok);
     mbedtls_x509_crt_free(&future);

@@ -21,7 +21,6 @@ static void r_flush(void *c) { (void)c; cur()->flush(cur()->ctx); }
 static void r_pause(void *c, int on) { (void)c; cur()->pause(cur()->ctx, on); }
 static void r_close(void *c) { (void)c; cur()->close(cur()->ctx); }
 static void r_describe(void *c, char *o, int cap) { (void)c; cur()->describe(cur()->ctx, o, cap); }
-static int r_can_cut(void *c) { (void)c; return cur()->can_cut ? cur()->can_cut(cur()->ctx) : 0; }
 /* (Bluetooth has none: its flush) */
 static void r_flush_soft(void *c)
 {
@@ -34,6 +33,22 @@ static long r_join_depth(void *c)
     (void)c;
     return cur()->join_depth ? cur()->join_depth(cur()->ctx) : 0;
 }
+static int r_open_keeps(void *c)
+{
+    (void)c;
+    return cur()->open_keeps ? cur()->open_keeps(cur()->ctx) : 0;
+}
+static unsigned r_wire_bits(void *c)
+{
+    (void)c;
+    return cur()->wire_bits ? cur()->wire_bits(cur()->ctx) : 0;
+}
+/* (Bluetooth has none: 0, nothing given back) */
+static int r_idle(void *c, int what)
+{
+    (void)c;
+    return cur()->idle ? cur()->idle(cur()->ctx, what) : 0;
+}
 static int r_set_eq(void *c, const eq_profile_t *p)
 {
     (void)c;
@@ -44,8 +59,10 @@ void out_router_create(audio_output_t *out, const audio_output_t *alsa, const au
 {
     R.alsa = *alsa;
     if (bt) R.bt = *bt;
-    *out = (audio_output_t){r_open, r_write, r_delay, r_drain, r_flush, r_pause, r_close, r_describe, &R, r_set_eq, r_can_cut,
-                            r_flush_soft, r_join_depth};
+    *out = (audio_output_t){.open = r_open, .write = r_write, .delay = r_delay, .drain = r_drain, .flush = r_flush,
+                            .pause = r_pause, .close = r_close, .describe = r_describe, .ctx = &R, .set_eq = r_set_eq,
+                            .flush_soft = r_flush_soft, .join_depth = r_join_depth,
+                            .open_keeps = r_open_keeps, .wire_bits = r_wire_bits, .idle = r_idle};
 }
 
 void out_router_alsa(void *ctx, void *device)

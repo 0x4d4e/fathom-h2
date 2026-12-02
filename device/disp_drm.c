@@ -3,6 +3,8 @@
 #include "disp_drm.h"
 #include "hw_paths.h"
 #include "core/lat.h"
+#include "core/clock.h"
+#include "ui/ui.h"
 
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
@@ -34,17 +36,71 @@ static int io(unsigned long req, void *arg)
     return r;
 }
 
+/* What changed is drawn one area at a time, and each area drawn is everything
+ * inside it as it now is. The kernel's driver (x1000-slcd) sends the panel a
+ * whole frame for every DIRTYFB: it waits for the frame in flight to end,
+ * copies the area given into its own copy of the screen and starts the next.
+ * An area sent as it was drawn therefore cost a frame each, and each frame
+ * showed the screen with only the areas drawn so far: a theme's big time,
+ * whose box covers the top of the seek marker, moved the marker's top in one
+ * frame and its foot two frames later (pixels trailing the marker, at its
+ * foot under the time, at its top under the time left: the owner's video).
+ * So the areas are kept until the last is drawn (direct mode: they are all
+ * in the buffer by then) and given to the driver in one DIRTYFB: it takes
+ * the rectangle round them all, and the panel gets one frame with everything
+ * in it. */
+#define PENDING_MAX 40                  /* (LVGL keeps at most 32 areas a refresh) */
+static struct drm_clip_rect g_pending[PENDING_MAX];
+static int g_n_pending;
+
+static void send_pending(void)
+{
+    if (!g_n_pending) return;
+    struct drm_mode_fb_dirty_cmd dirty = {.fb_id = D.fb_id, .num_clips = (uint32_t)g_n_pending, .clips_ptr = (uintptr_t)g_pending};
+    /* (returns once the frame before is out and this one is on its way) */
+    int64_t t0 = clock_us();
+    int r = io(DRM_IOCTL_MODE_DIRTYFB, &dirty);
+    ui_waited(UI_WAIT_SCREEN, (long)(clock_us() - t0));
+    if (r) {
+        /* refused whole (it never was with one area): each by itself, as before, and said once */
+        static int said;
+        if (!said++) fprintf(stderr, "drm: %d areas in one call refused (%s): sent one by one\n", g_n_pending, strerror(errno));
+        for (int i = 0; i < g_n_pending; i++) {
+            dirty.num_clips = 1;
+            dirty.clips_ptr = (uintptr_t)&g_pending[i];
+            io(DRM_IOCTL_MODE_DIRTYFB, &dirty);
+        }
+    }
+    LAT("drm: flushed %d areas, the first %d,%d %dx%d", g_n_pending, g_pending[0].x1, g_pending[0].y1,
+        g_pending[0].x2 - g_pending[0].x1, g_pending[0].y2 - g_pending[0].y1);
+    g_n_pending = 0;
+}
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
 {
     (void)px;   /* direct mode: LVGL already drew into the dumb buffer */
-    struct drm_clip_rect clip = {(uint16_t)a->x1, (uint16_t)a->y1, (uint16_t)(a->x2 + 1), (uint16_t)(a->y2 + 1)};
-    struct drm_mode_fb_dirty_cmd dirty = {.fb_id = D.fb_id, .num_clips = 1, .clips_ptr = (uintptr_t)&clip};
-    io(DRM_IOCTL_MODE_DIRTYFB, &dirty);   /* synchronous: the panel has the pixels when it returns */
-    LAT("drm: flushed %d,%d %dx%d", a->x1, a->y1, a->x2 - a->x1 + 1, a->y2 - a->y1 + 1);
+    if (g_n_pending == PENDING_MAX) send_pending();   /* (never, with LVGL's 32) */
+    g_pending[g_n_pending++] = (struct drm_clip_rect){(uint16_t)a->x1, (uint16_t)a->y1, (uint16_t)(a->x2 + 1), (uint16_t)(a->y2 + 1)};
+    if (lv_display_flush_is_last(disp)) send_pending();
     lv_display_flush_ready(disp);
 }
 
+/* (a refresh that ended without a last area said: nothing stays unsent) */
+static void refr_done(lv_event_t *e)
+{
+    (void)e;
+    send_pending();
+}
+
 void disp_drm_set_last_frame(const uint16_t *rgb565) { g_last = rgb565; }
+
+int disp_drm_copy(int y, int h, uint16_t *dst, int stride)
+{
+    if (D.fd < 0 || !D.map || y < 0 || h <= 0 || y + h > D.h || stride < D.w * 2) return -1;
+    for (int r = 0; r < h; r++)
+        memcpy((uint8_t *)dst + (size_t)r * (size_t)stride, D.map + (size_t)(y + r) * D.pitch, (size_t)D.w * 2);
+    return 0;
+}
 
 void disp_drm_show_last_frame(void)
 {
@@ -108,6 +164,7 @@ lv_display_t *disp_drm_create(const char *card)
     }
     lv_display_set_buffers(disp, D.map, NULL, (uint32_t)D.size, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(disp, flush_cb);
+    lv_display_add_event_cb(disp, refr_done, LV_EVENT_REFR_READY, NULL);
     fprintf(stderr, "drm: %dx%d, pitch %u\n", D.w, D.h, D.pitch);
     return disp;
 

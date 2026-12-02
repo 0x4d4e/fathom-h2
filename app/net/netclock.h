@@ -23,11 +23,21 @@
 /* Before this (2025-01-01 00:00 UTC) the clock can't be right: never set. */
 #define NETCLOCK_FLOOR 1735689600LL
 
+/* The earliest time that can be right: the day before this player was built
+ * (it can't be running before then; a day less for the build's time zone),
+ * and never before NETCLOCK_FLOOR. No time before it is taken from anywhere:
+ * NTP, an HTTPS answer, or by hand. A clock set back to a time when a
+ * certificate since expired was still valid can only go back as far as the
+ * release is old. */
+int64_t netclock_floor(void);
+/* Tests: the floor in place of the build's (0: the build's again). */
+void netclock_set_floor(int64_t t);
+
 /* The words for a secure connection that failed while the clock isn't set
  * (in English: tr() them where they're shown). */
 const char *netclock_unset_text(void);
 
-/* 1 while the clock is before NETCLOCK_FLOOR (t: a time, or the clock now). */
+/* 1 while the clock is before netclock_floor() (t: a time, or the clock now). */
 int netclock_unset_at(int64_t t);
 int netclock_unset(void);
 
@@ -79,10 +89,17 @@ void netclock_set_now(int64_t (*now)(void));
  * -1 if there's none, or it doesn't read as one. */
 int64_t netclock_parse_date(const char *head, size_t n);
 
-/* Whether a time an HTTPS server gave should be taken: later than now less
- * back seconds (0: only later; NETCLOCK_HAND_BACK after the clock was set by
- * hand, which may be a little ahead), and not before NETCLOCK_FLOOR. */
+/* Whether a time an HTTPS server gave should be taken, never one before
+ * netclock_floor():
+ *   - later than now less back seconds (0: only later; NETCLOCK_HAND_BACK
+ *     after the clock was set by hand, which may be a little ahead);
+ *   - or NETCLOCK_AHEAD or more before now: the clock is far ahead (NTP
+ *     answered with a time years away on some network, and it was kept for
+ *     the next start), and the answer, its certificate checked, puts it back.
+ * Less than NETCLOCK_AHEAD behind, the clock is kept as it is (a little fast,
+ * perhaps: not worth moving time back for). */
 #define NETCLOCK_HAND_BACK 86400
+#define NETCLOCK_AHEAD     86400
 int netclock_take(int64_t got, int64_t now, int64_t back);
 
 /* The time from one HTTPS answer of host:port (a HEAD request), checked

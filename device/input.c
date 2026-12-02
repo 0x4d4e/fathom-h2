@@ -21,11 +21,13 @@
 #define REPEAT_MS 120             /* then every 120 ms */
 #define SEEK_HOLD_MS 500          /* Prev/Next held this long: seek instead of skip */
 #define SEEK_MS 200               /* then a seek step every 200 ms */
+#define VOL_HOLD_MAX_MS 20000     /* a volume key held this long stops repeating (all the way up is ~15 s) */
 #define QUEUE 16
 
 static int fds[INPUT_MAX_FDS], nfds;
 static char fd_path[INPUT_MAX_FDS][24];   /* /dev/input/eventN */
 static int fd_remote[INPUT_MAX_FDS];      /* headphones' buttons (AVRCP), not the player's keys */
+static int fd_dropped[INPUT_MAX_FDS];     /* events lost (SYN_DROPPED): passed over until the next report */
 static int watch_fd = -1;                 /* inotify on /dev/input: devices that come later */
 static input_event_t queue[QUEUE];
 static int q_head, q_tail;
@@ -44,6 +46,11 @@ static uint32_t track_since, track_next;
 static uint32_t power_since;
 static int vol_held;              /* +1, -1 or 0 */
 static uint32_t vol_next;         /* next repeat time */
+static uint32_t vol_since;        /* held since */
+
+/* The devices' state, asked (EVIOCGKEY, EVIOCGSW). (tests: their own) */
+static int ev_ioctl_sys(int fd, unsigned long req, void *arg) { return ioctl(fd, req, arg); }
+static int (*ev_ioctl)(int fd, unsigned long req, void *arg) = ev_ioctl_sys;
 
 static int jack_hp, jack_lo;
 /* A jack change that found the queue full (a fast turn of the wheel fills it)
@@ -92,7 +99,7 @@ static void read_switches(void)
 {
     for (int i = 0; i < nfds; i++) {
         unsigned long sw[(SW_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {0};
-        if (ioctl(fds[i], EVIOCGSW(sizeof sw), sw) < 0) continue;
+        if (ev_ioctl(fds[i], EVIOCGSW(sizeof sw), sw) < 0) continue;
         const int bpl = 8 * sizeof(long);
         jack_hp |= !!(sw[SW_HEADPHONE_INSERT / bpl] & (1ul << (SW_HEADPHONE_INSERT % bpl)));
         jack_lo |= !!(sw[SW_LINEOUT_INSERT / bpl] & (1ul << (SW_LINEOUT_INSERT % bpl)));
@@ -124,6 +131,7 @@ static void add_device(const char *node)
     fprintf(stderr, "input: %s (%s)%s\n", path, name, remote ? ": headphone buttons" : "");
     snprintf(fd_path[nfds], sizeof fd_path[nfds], "%s", path);
     fd_remote[nfds] = remote;
+    fd_dropped[nfds] = 0;
     fds[nfds++] = fd;
 }
 
@@ -134,6 +142,7 @@ static void drop_device(int i)
     nfds--;
     fds[i] = fds[nfds];
     fd_remote[i] = fd_remote[nfds];
+    fd_dropped[i] = fd_dropped[nfds];
     memcpy(fd_path[i], fd_path[nfds], sizeof fd_path[i]);
 }
 
@@ -225,7 +234,7 @@ static void on_key(int code, int value, uint32_t now)
     case KEY_VOLUMEUP:
     case KEY_VOLUMEDOWN: {
         int d = code == KEY_VOLUMEUP ? 1 : -1;
-        if (press) { push(IN_VOLUME, d); vol_held = d; vol_next = now + REPEAT_DELAY_MS; }
+        if (press) { push(IN_VOLUME, d); vol_held = d; vol_next = now + REPEAT_DELAY_MS; vol_since = now; }
         else if (vol_held == d) vol_held = 0;
         break;
     }
@@ -252,12 +261,63 @@ static void on_remote_key(int code, int value)
     }
 }
 
+/* Events were lost (SYN_DROPPED: a device's buffer overflowed while the main
+ * thread was held up): the state asked of the devices instead. A key whose
+ * release was among them stays "held" otherwise: a volume key kept stepping
+ * every 120 ms until it was pressed again. Keys not down now are let go of
+ * (with nothing said for them: their press may be long gone); a jack change
+ * lost with them is told. */
+static void resync(void)
+{
+    enum { WORDS = (KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long)) };
+    const int bpl = 8 * sizeof(long);
+    unsigned long down[WORDS] = {0};
+    int asked = 0, hp = 0, lo = 0, sw_asked = 0;
+    for (int i = 0; i < nfds; i++) {           /* (the keys may be on more than one device) */
+        if (fd_remote[i]) continue;
+        unsigned long k[WORDS], sw[(SW_MAX + 8 * sizeof(long)) / (8 * sizeof(long))];
+        if (ev_ioctl(fds[i], EVIOCGKEY(sizeof k), k) >= 0) {
+            asked = 1;
+            for (int w = 0; w < WORDS; w++) down[w] |= k[w];
+        }
+        if (ev_ioctl(fds[i], EVIOCGSW(sizeof sw), sw) >= 0) {
+            sw_asked = 1;
+            hp |= !!(sw[SW_HEADPHONE_INSERT / bpl] & (1ul << (SW_HEADPHONE_INSERT % bpl)));
+            lo |= !!(sw[SW_LINEOUT_INSERT / bpl] & (1ul << (SW_LINEOUT_INSERT % bpl)));
+        }
+    }
+#define IS_DOWN(code) (!!(down[(code) / bpl] & (1ul << ((code) % bpl))))
+    if (asked) {
+        if (vol_held && !IS_DOWN(vol_held > 0 ? KEY_VOLUMEUP : KEY_VOLUMEDOWN)) vol_held = 0;
+        if (track_key >= 0 && !IS_DOWN(track_key == UI_KEY_NEXT ? KEY_NEXTSONG : KEY_PREVIOUSSONG)) track_key = -1;
+        if (back_down && !IS_DOWN(KEY_BACK)) back_down = 0;
+        if (menu_down && !IS_DOWN(KEY_MENU)) menu_down = 0;
+        if (power_down && !IS_DOWN(KEY_POWER)) power_down = power_woke = 0;
+    }
+#undef IS_DOWN
+    fprintf(stderr, "input: events lost: the keys' state read again\n");
+    if (sw_asked && (hp != jack_hp || lo != jack_lo)) {
+        int out = jack_hp && !hp;
+        jack_hp = hp;
+        jack_lo = lo;
+        push_jacks(out);
+    }
+}
+
 int input_next(input_event_t *ev, uint32_t now)
 {
     struct input_event ie;
     for (int i = 0; i < nfds; i++) {
         ssize_t r;
         while ((r = read(fds[i], &ie, sizeof ie)) == (ssize_t)sizeof ie) {
+            if (ie.type == EV_SYN && ie.code == SYN_DROPPED) { fd_dropped[i] = 1; continue; }
+            if (fd_dropped[i]) {             /* (up to the next report: part of what was lost) */
+                if (ie.type == EV_SYN && ie.code == SYN_REPORT) {
+                    fd_dropped[i] = 0;
+                    if (!fd_remote[i]) resync();
+                }
+                continue;
+            }
             if (fd_remote[i]) {
                 if (ie.type == EV_KEY) on_remote_key(ie.code, ie.value);
                 continue;
@@ -287,6 +347,7 @@ int input_next(input_event_t *ev, uint32_t now)
         if (r < 0 && errno == ENODEV) drop_device(i--);   /* headphones gone */
     }
     if (watch_fd >= 0) watch_devices();   /* after: a node may come back under the same name */
+    if (vol_held && now - vol_since >= VOL_HOLD_MAX_MS) vol_held = 0;   /* (its release lost some other way) */
     if (vol_held && (int32_t)(now - vol_next) >= 0) {
         push(IN_VOLUME, vol_held);
         vol_next = now + REPEAT_MS;
@@ -316,6 +377,8 @@ int input_next(input_event_t *ev, uint32_t now)
     q_head = (q_head + 1) % QUEUE;
     return 1;
 }
+
+int input_pending(void) { return q_head != q_tail; }
 
 int input_timeout(uint32_t now)
 {

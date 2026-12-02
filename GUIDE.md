@@ -147,7 +147,7 @@ and the names appear at once, with no restart; **Menu** on an installed pack rem
 When your library has such names, Home shows **Get language packs**, and the page's first
 row, **Needed by your library**, downloads what your songs need in one press (**Hide from
 Home** takes the row off Home; the packs stay in Settings). Chinese and Japanese share
-many characters, drawn a little differently: with packs for both, **Shared characters**
+many characters, drawn a little differently: with packs for both, **Chinese characters as**
 chooses whose shapes are used. Without Wi-Fi, download a pack's zip on a computer from
 [Language packs](https://github.com/raparc0r/fathom-h2/releases/tag/packs-1), unzip it and
 copy its `.bin` file into the card's `fathom/packs/` folder; Fathom uses it from its next
@@ -197,7 +197,7 @@ wider spreads them further and turns the level down so nothing clips (0.8 dB at 
 as it is.
 
 **Pure mode** (Settings → Sound) turns off the EQ, crossfeed, stereo width, balance and volume levelling in
-one go, and Now Playing shows "Bit+" while the music reaches the DAC exactly as in the file.
+one go, and Now Playing shows "Bit-perfect" while the music reaches the DAC exactly as in the file.
 
 ## Bluetooth headphones
 
@@ -209,6 +209,13 @@ device forgets it.
 If the sound breaks up a few metres away, Settings → Bluetooth → Audio → **Longer range**
 sends less over the air so the link holds further; **Best sound** is the default. With
 Wi-Fi on, Bluetooth shares the radio with it, so turning Wi-Fi off can help too.
+
+**AirPods** (and Beats that do the same) pause the music when you take one out of your ear,
+and play again when you put it back within 2 minutes, as on an iPhone. Settings → Bluetooth
+→ **Ear detection** turns that off. Their battery shows when they connect (left and right
+buds, and the case as it was when they were last in it with the lid open) and next to them
+in Settings → Bluetooth. **Bose** headphones show their battery the same way (asked again
+every 5 minutes); their own wear detection pauses and plays as it does with a phone.
 
 AirPods that are also paired with an iPhone may move to the iPhone while the H2 is paused,
 and play nothing when it resumes. To stop that, on the iPhone: Settings → Bluetooth → (i)

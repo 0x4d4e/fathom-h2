@@ -24,8 +24,8 @@ rm -f "$t"/usr/bin/sqlite3 "$t"/usr/bin/flac "$t"/usr/bin/metaflac \
 # the initramfs, with the tools that came along (GLib's, PCRE's, D-Bus's).
 bt="$BINARIES_DIR/bt"
 progs="usr/bin/dbus-daemon usr/libexec/bluetooth/bluetoothd usr/bin/bluetoothctl
-       usr/bin/bluealsa usr/bin/bluealsad usr/bin/bluealsa-cli usr/bin/bluealsa-aplay usr/bin/a2dpconf"
-confs="etc/dbus-1 etc/bluetooth usr/share/dbus-1 usr/share/alsa"
+       usr/bin/bluealsa usr/bin/bluealsad usr/bin/bluealsa-cli"
+confs="etc/dbus-1 etc/bluetooth usr/share/dbus-1"
 readelf=$(ls "$HOST_DIR"/bin/*-readelf | head -1)
 strip=$(ls "$HOST_DIR"/bin/*-linux-*strip | head -1)
 needed() { "$readelf" -d "$1" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
@@ -95,11 +95,8 @@ if [ -n "$staged_in" ]; then
             cp -rL "$src/." "$new/$d/"
         done
     done
-    # alsa-lib's per-card settings are for PC sound cards: only the list of
-    # aliases (which alsa.conf always reads) is kept
-    find "$new/usr/share/alsa/cards" -type f ! -name aliases.conf -delete 2>/dev/null || true
-    # bluez-alsa's ALSA plugins, from staging too
-    [ -d "$STAGING_DIR/usr/lib/alsa-lib" ] && { mkdir -p "$new/usr/lib"; cp -rL "$STAGING_DIR/usr/lib/alsa-lib" "$new/usr/lib/"; }
+    # (no alsa-lib: bluealsa is linked --as-needed and calls nothing in it,
+    # and the player sends to bluealsa over D-Bus, not through an ALSA plugin)
     stage_libs "$new" "$(cd "$new" && find . -type f | sed 's|^\./||')" "" ""
     # Their licences go along (fathom/bt/LICENSES): package, licence, files
     lic="$new/LICENSES"
@@ -123,9 +120,6 @@ readline GPL-3.0-or-later COPYING
 ncurses X11 COPYING
 libzlib Zlib LICENSE
 sbc GPL-2.0-or-later,LGPL-2.1-or-later COPYING COPYING.LIB
-opus BSD-3-Clause COPYING
-mpg123 LGPL-2.1 COPYING
-alsa-lib LGPL-2.1-or-later COPYING
 EOF
     # optional ones, when they're built
     for pkg in libfreeaptx; do
@@ -165,15 +159,18 @@ done
 # (the device table sets this one's permissions, so it must exist: empty)
 mkdir -p "$t"/usr/libexec && : > "$t"/usr/libexec/dbus-daemon-launch-helper
 
-# Wi-Fi runs from the card too (fathom/wifi, started by fathom-wifi): wpa_supplicant,
-# wpa_cli and iw, the libraries they need that Bluetooth's stage doesn't have
-# (fathom-wifi puts both on the library path), and the kernel's Wi-Fi modules
-# (cfg80211, brcmutil, brcmfmac), loaded only while Wi-Fi is on.
+# Wi-Fi runs from the card too (fathom/wifi, started by fathom-wifi): wpa_supplicant
+# and wpa_cli, the libraries they need that Bluetooth's stage doesn't have
+# (fathom-wifi puts both on the library path), and the kernel's modules: Wi-Fi's
+# (cfg80211, brcmutil, brcmfmac), loaded only while Wi-Fi is on; Bluetooth's
+# (crc16, bluetooth, btbcm, hci_uart: fathom-bluetooth) and USB audio's (snd-hwdep,
+# snd-rawmidi, snd-usbmidi-lib, snd-usb-audio: fathom-usbrole, when a DAC is
+# plugged in), from the review's decision 6 (2026-12-01).
 wifi="$BINARIES_DIR/wifi"
 wnew="$wifi.new"
 rm -rf "$wnew"
 staged_in=
-stage_progs "$wnew" "$wifi" strip usr/sbin/wpa_supplicant usr/sbin/wpa_cli usr/sbin/iw
+stage_progs "$wnew" "$wifi" strip usr/sbin/wpa_supplicant usr/sbin/wpa_cli
 wprogs_in=$staged_in
 mods=$(find "$t/lib/modules" -name '*.ko' 2>/dev/null || true)   # (none once an earlier run removed the folder)
 if [ -n "$mods" ]; then
@@ -195,14 +192,13 @@ if [ -n "$wprogs_in" ]; then
         echo "${dir##*/}: $spdx" >> "$wl/README.txt"
     done <<'EOF'
 wpa_supplicant BSD-3-Clause COPYING README
-iw ISC COPYING
 libnl LGPL-2.1-or-later COPYING
 linux GPL-2.0-only COPYING
 EOF
-    printf '\nThe modules are Linux 6.18 (cfg80211, brcmutil, brcmfmac), from the same source\nas the kernel (uImage). Built by Buildroot 2026.02 at the same Fathom tag as the player.\n' >> "$wl/README.txt"
+    printf '\nThe modules are Linux 6.18 (Wi-Fi, Bluetooth and USB audio), from the same source\nas the kernel (uImage). Built by Buildroot 2026.02 at the same Fathom tag as the player.\n' >> "$wl/README.txt"
 fi
 if [ -d "$wnew" ]; then rm -rf "$wifi"; mv "$wnew" "$wifi"; fi
-# ...out of the initramfs
+# ...out of the initramfs (iw: from a build before it was dropped)
 rm -f "$t"/usr/sbin/wpa_supplicant "$t"/usr/sbin/wpa_cli "$t"/usr/sbin/wpa_passphrase "$t"/usr/sbin/iw
 find "$t/lib/modules" -name '*.ko' -delete 2>/dev/null || true
 if [ -d "$wifi" ]; then
@@ -291,8 +287,8 @@ sed -i 's/^root:[^:]*:/root:*:/' "$t"/etc/shadow
 # Programs that boot doesn't need go to the card too, each with its own stage,
 # and leave the initramfs (every byte of which is RAM for good). In their
 # place a link to /usr/libexec/fathom-card, which runs them from the card.
-#   ssh    dropbear (server, key generator, scp and the client: one program,
-#          554 KB): fathom-ssh runs a copy in RAM while SSH is on, so logins
+#   ssh    dropbear (server, key generator and scp: one program):
+#          fathom-ssh runs a copy in RAM while SSH is on, so logins
 #          stay quick when memory is short and USB drive mode can lend the card
 #   tools  tinyalsa's tinyplay, tinymix, tinycap, tinypcminfo (bring-up tools)
 # (a program from the target, never a link: those are fathom-card's; or from
@@ -339,7 +335,8 @@ if [ -d "$tnew" ]; then
     rm -rf "$tools" && mv "$tnew" "$tools"
 fi
 rm -f "$t"/usr/lib/libtinyalsa.so*
-for p in usr/sbin/dropbear usr/bin/dropbearkey usr/bin/dropbearconvert usr/bin/dbclient usr/bin/ssh \
+rm -f "$t"/usr/bin/dbclient "$t"/usr/bin/ssh                # (no client since the 2026-12 review)
+for p in usr/sbin/dropbear usr/bin/dropbearkey usr/bin/dropbearconvert \
          usr/bin/scp usr/bin/tinyplay usr/bin/tinymix usr/bin/tinycap usr/bin/tinypcminfo; do
     ln -sf ../libexec/fathom-card "$t/$p"
 done
@@ -354,6 +351,20 @@ rm -rf "$t"/usr/share/xml "$t"/etc/libnl
 # A random seed kept in RAM is gone at every start: no use (the X1000's RNG
 # seeds the kernel's)
 rm -f "$t"/etc/init.d/S01seedrng
+# Nothing reads these. S11modules loads /etc/modules-load.d, which there isn't
+# (and busybox has no modprobe: fathom-wifi loads its modules by path).
+# /etc/network is ifup's (S40network brings lo up itself; Wi-Fi is
+# fathom-wifi's, the USB network S40usbnet's; Buildroot's device table makes
+# its four empty folders again, which is all that's left of it). /etc/alsa is alsa-lib's
+# (bluez-alsa's PCM for ALSA programs: none here; the player talks to
+# bluealsa over D-Bus). /etc/protocols: musl has the table built in.
+# /etc/services: musl reads it for a port given by name, which nothing here
+# does (every port is a number); a few common ones are kept for a command
+# typed over SSH.
+rm -f "$t"/etc/init.d/S11modules "$t"/etc/protocols
+rm -rf "$t"/etc/network "$t"/etc/alsa "$t"/etc/modules-load.d
+printf 'ssh\t\t22/tcp\ndomain\t\t53/tcp\ndomain\t\t53/udp\nbootps\t\t67/udp\nbootpc\t\t68/udp\nhttp\t\t80/tcp\nntp\t\t123/udp\nhttps\t\t443/tcp\n' \
+    > "$t"/etc/services
 
 # busybox (busybox.fragment): links to applets it no longer has, left in the
 # target by an earlier build, go; so do the scripts of the daemons it lost

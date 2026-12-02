@@ -79,6 +79,16 @@ static void test_tries(void)
     t_set(1, HTTP_ERR_FULL, 0);                      /* (after a try the network failed) */
     CHECKF(http_download_retry("u", "p", NULL, NULL, &t_abort) == HTTP_ERR_FULL && t_calls == 2,
            "card full after a failed try: %d calls", t_calls);
+    t_set(0, HTTP_ERR_TOO_BIG, 0);                   /* over its cap: the same next time */
+    CHECKF(http_download_retry_cap("u", "p", 100, NULL, NULL, &t_abort) == HTTP_ERR_TOO_BIG && t_calls == 1,
+           "too big tried %d times", t_calls);
+    t_set(1, 99, 0);
+    CHECKF(http_download_retry_cap("u", "p", 100, NULL, NULL, &t_abort) == 99 && t_calls == 2, "capped: %d calls", t_calls);
+    /* the cap: bytes come, or the length the server gives */
+    CHECK(!http_over_cap(100, 100, 100) && http_over_cap(101, 0, 100) && http_over_cap(0, 101, 100));
+    CHECK(!http_over_cap(1ULL << 40, 1LL << 40, 0) && !http_over_cap(50, -1, 100) && !http_over_cap(0, 0, 100));
+    CHECKF(HTTP_ERR_TOO_BIG < 0 && HTTP_ERR_TOO_BIG != HTTP_ERR_FULL && HTTP_ERR_TOO_BIG != HTTP_ERR_WRITE &&
+           HTTP_ERR_TOO_BIG != -1 && HTTP_ERR_TOO_BIG != -2 && HTTP_ERR_TOO_BIG != -3, "too big: its own code");
     CHECKF(HTTP_ERR_FULL < 0 && HTTP_ERR_WRITE < 0 && HTTP_ERR_FULL != -1 && HTTP_ERR_WRITE != -1 &&
            HTTP_ERR_FULL != -3 && HTTP_ERR_WRITE != -3 && HTTP_ERR_FULL != HTTP_ERR_WRITE, "their own codes");
     http_test_tries(NULL, NULL, 2000, 5000);
@@ -369,6 +379,17 @@ int main(void)
             remove(j[s].out);
         }
     }
+    /* capped (an update, a pack): a file longer than asked for is given up,
+     * nothing left on the card; one within it comes whole */
+    char url[100], out[600], part[620];
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/0", ntohs(a.sin_port));
+    snprintf(out, sizeof out, "%s/capped", dir);
+    snprintf(part, sizeof part, "%s.part", out);
+    int64_t got = http_download_cap(url, out, SIZE / 2, NULL, NULL, NULL);
+    CHECKF(got == HTTP_ERR_TOO_BIG && access(out, F_OK) && access(part, F_OK), "over its cap: %lld", (long long)got);
+    got = http_download_cap(url, out, SIZE, NULL, NULL, NULL);
+    CHECKF(got == SIZE, "within its cap: %lld", (long long)got);
+    remove(out);
     close(ls);
     rmdir(dir);
     test_stream();

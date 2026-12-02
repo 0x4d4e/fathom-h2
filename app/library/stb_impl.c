@@ -10,4 +10,14 @@
 #endif
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
+/* Every allocation stb makes goes through these: above the thread's ceiling
+ * (stb_cap.h), it fails, and the picture with it */
+#include <stdlib.h>
+#include "library/stb_cap.h"
+_Thread_local size_t stb_cap;
+static void *cap_malloc(size_t n) { return stb_cap && n > stb_cap ? NULL : malloc(n); }
+static void *cap_realloc(void *p, size_t n) { return stb_cap && n > stb_cap ? NULL : realloc(p, n); }
+#define STBI_MALLOC(n) cap_malloc(n)
+#define STBI_REALLOC(p, n) cap_realloc(p, n)
+#define STBI_FREE(p) free(p)
 #include "stb/stb_image.h"

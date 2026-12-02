@@ -23,6 +23,16 @@ static void put_syncsafe(buf_t *b, uint32_t v)
     for (int i = 3; i >= 0; i--) b->b[b->n++] = (unsigned char)((v >> (7 * i)) & 0x7f);
 }
 
+/* n bytes of p unsynchronised: a 00 after each FF followed by 00 or by
+ * 111xxxxx (what could pass for a sync), and after an FF at the end */
+static void unsync(buf_t *b, const unsigned char *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        b->b[b->n++] = p[i];
+        if (p[i] == 0xFF && (i + 1 == n || p[i + 1] == 0 || (p[i + 1] & 0xE0) == 0xE0)) b->b[b->n++] = 0;
+    }
+}
+
 /* A text frame: encoding byte, then the text. */
 static void frame(buf_t *b, int version, const char *id, int enc, const void *body, size_t n)
 {
@@ -185,6 +195,35 @@ static void write_padded_flac(const char *path, int empty)
                                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,       /* sizes */
                                         0, 0, 0, 4, 0xFF, 0xD8, 0xFF, 0xD9};
     fwrite(pic, 1, sizeof pic, f);
+    fclose(f);
+}
+
+/* A FLAC whose comment block says it has 2^32 - 1 comments, the first of
+ * 2^32 - 4 bytes (lengths a damaged or made-up file may have), and then a
+ * picture block whose data says it is 2^32 - 1 bytes long */
+static void write_bad_comment_flac(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) { perror(path); exit(1); }
+    unsigned char si[34] = {0};
+    si[0] = 0x10; si[2] = 0x10;
+    si[10] = 0x0A; si[11] = 0xC4; si[12] = 0x42; si[13] = 0xF0;
+    si[15] = 0x02; si[16] = 0xB1; si[17] = 0x10;
+    fwrite("fLaC", 1, 4, f);
+    fputc(0x00, f); fputc(0, f); fputc(0, f); fputc(34, f);
+    fwrite(si, 1, 34, f);
+    uint32_t len = 4 + 4 + 4 + 16 + 64;
+    fputc(0x04, f); fputc(0, f); fputc(0, f); fputc((int)len, f);
+    put_le32(f, 0);                                              /* no vendor */
+    put_le32(f, 0xFFFFFFFFu);
+    put_le32(f, 0xFFFFFFFCu);
+    fwrite("LYRICS=xxxxxxxxx", 1, 16, f);
+    for (int i = 0; i < 64; i++) fputc(0, f);
+    static const unsigned char pic[] = {0x86, 0, 0, 36, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0,   /* the last block: type 3 */
+                                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xD8, 0xFF, 0xD9};
+    fwrite(pic, 1, sizeof pic, f);
+    for (int i = 0; i < 4096; i++) fputc(0, f);
     fclose(f);
 }
 
@@ -369,6 +408,84 @@ int main(void)
     unlink(path);
     alarm(0);
 
+    /* Unsynchronisation (FF 00 for each FF that could pass for a sync): over the
+     * whole tag in v2.3, frame by frame in v2.4, where a frame's size counts the
+     * bytes as written. A v2.4 tag with the header's flag, undone whole as v2.3's,
+     * lost every frame after the first with an FF in it (a JPEG cover): no title. */
+    {
+        static const unsigned char jpeg[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0x00, 0xFF, 0xFF, 0xE1, 'J'};
+        unsigned char apic[64];
+        size_t an = 0;
+        memcpy(apic, "\0image/jpeg\0\x03\0", 14);                    /* Latin-1, MIME, front cover, no words */
+        an = 14;
+        memcpy(apic + an, jpeg, sizeof jpeg);
+        an += sizeof jpeg;
+        for (int version = 3; version <= 4; version++) {
+            for (int how = 0; how < (version == 4 ? 2 : 1); how++) {   /* (v2.4: the header's flag, or each frame's) */
+                buf_t body = {.n = 0}, fr2 = {.n = 0};
+                if (version == 4) unsync(&body, apic, an);   /* (v2.3: the whole tag below, sizes as plain) */
+                else put(&body, apic, an);
+                put(&fr2, "APIC", 4);
+                if (version == 4) put_syncsafe(&fr2, (uint32_t)body.n);
+                else put_be(&fr2, (uint32_t)body.n, 4);
+                put_be(&fr2, version == 4 ? 0x0002 : 0, 2);
+                put(&fr2, body.b, body.n);
+                if (version == 4) {
+                    /* a title with a data length before it (flag 01), an artist with a group byte (40) */
+                    static const char ti[] = "\x03Real Title", ar[] = "\x03Real Artist";
+                    put(&fr2, "TIT2", 4);
+                    put_syncsafe(&fr2, 4 + sizeof ti - 1);
+                    put_be(&fr2, 0x0003, 2);
+                    put_syncsafe(&fr2, sizeof ti - 1);
+                    put(&fr2, ti, sizeof ti - 1);
+                    put(&fr2, "TPE1", 4);
+                    put_syncsafe(&fr2, 1 + sizeof ar - 1);
+                    put_be(&fr2, 0x0040, 2);
+                    fr2.b[fr2.n++] = 7;
+                    put(&fr2, ar, sizeof ar - 1);
+                } else {
+                    buf_t plain = {.n = 0};
+                    text(&plain, 3, "TIT2", "Real Title");
+                    text(&plain, 3, "TPE1", "Real Artist");
+                    put(&fr2, plain.b, plain.n);
+                }
+                buf_t whole = {.n = 0};
+                if (version == 3) unsync(&whole, fr2.b, fr2.n);
+                else put(&whole, fr2.b, fr2.n);
+                snprintf(path, sizeof path, "%s/unsync%d%d.mp3", dir, version, how);
+                write_mp3(path, version, version == 3 || how == 0 ? 0x80 : 0, NULL, &whole, NULL);
+                CHECK(tags_read(path, &t) == 0 && t.has_picture);
+                CHECKF(!strcmp(t.title, "Real Title") && !strcmp(t.artist, "Real Artist"),
+                       "v2.%d/%d: \"%s\" \"%s\"", version, how, t.title, t.artist);
+                data = NULL;
+                CHECKF(tags_picture(path, &data, &len) == 0 && len == sizeof jpeg && data && !memcmp(data, jpeg, len), "v2.%d/%d len %zu %02x %02x", version, how, len, data ? data[0] : 0, data && len > 1 ? data[1] : 0);
+                free(data);
+                unlink(path);
+            }
+        }
+    }
+
+    /* UTF-16 with half a surrogate pair: a high half not followed by a low one
+     * was joined with the next character anyway ("⑁B" for D800 'A' 'B': the A
+     * eaten), and a lone low half was written as a 3-byte surrogate, which isn't
+     * UTF-8. Either is now U+FFFD, and what follows it is kept. */
+    {
+        static const unsigned char ti[] = {0xFF, 0xFE, 0x00, 0xD8, 'A', 0, 'B', 0,       /* BOM, D800 A B */
+                                           0x00, 0xDC, 'C', 0,                          /* DC00 C */
+                                           0x3D, 0xD8, 0x00, 0xDE,                      /* a whole pair: U+1F600 */
+                                           0x3D, 0xD8};                                 /* a high half at the end */
+        static const unsigned char ar[] = {0xFE, 0xFF, 0xD8, 0x3D, 0xDE, 0x00, 0, 'Z'};   /* big-endian: U+1F600 Z */
+        buf_t f16 = {.n = 0};
+        frame(&f16, 3, "TIT2", 1, ti, sizeof ti);
+        frame(&f16, 3, "TPE1", 1, ar, sizeof ar);
+        snprintf(path, sizeof path, "%s/halves.mp3", dir);
+        write_mp3(path, 3, 0, NULL, &f16, NULL);
+        CHECK(tags_read(path, &t) == 0);
+        CHECK_STR(t.title, "\xEF\xBF\xBD" "AB" "\xEF\xBF\xBD" "C" "\xF0\x9F\x98\x80" "\xEF\xBF\xBD");
+        CHECK_STR(t.artist, "\xF0\x9F\x98\x80" "Z");
+        unlink(path);
+    }
+
     /* ID3v1.1 only: the file name was all there was */
     unsigned char v1[128] = "TAG";
     v1_field(v1 + 3, "V1 Title", 30);
@@ -515,6 +632,29 @@ int main(void)
         CHECK_STR(t.title, "padded");
         CHECK(tags_picture_at(path, &off, &plen) == -1);
         unlink(path);
+    }
+
+    /* Comments whose lengths are past their block's end: a count of 2^32 - 1
+     * and a first comment of 2^32 - 4 bytes. On the H2 (a 32-bit long) the
+     * lyrics' reader passed over it with a seek 4 bytes back, onto the same
+     * length, and read it again 4 billion times. The tags32 test runs this
+     * with fseek as the H2's; the alarm ends it where it would hang. */
+    {
+        alarm(10);
+        snprintf(path, sizeof path, "%s/longcomment.flac", dir);
+        write_bad_comment_flac(path);
+        char *ly = NULL;
+        size_t lyn = 0;
+        CHECK(tags_lyrics(path, &ly, &lyn) == -1 && ly == NULL);
+        char *sheet = NULL;
+        size_t sn = 0;
+        CHECK(tags_cuesheet(path, &sheet, &sn) == -1 && sheet == NULL);
+        CHECK(tags_read(path, &t) == 0 && t.sample_rate == 44100);
+        CHECK_STR(t.title, "longcomment");
+        long off = 0, plen = 0;
+        CHECK(tags_picture_at(path, &off, &plen) == -1);
+        unlink(path);
+        alarm(0);
     }
 
     const char *names[] = {"v22", "v23ext", "v24ext", "v1only", "both", "Bare Name"};

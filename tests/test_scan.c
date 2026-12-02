@@ -96,6 +96,17 @@ static void up_seen(int done, int total, void *ctx)
     up_last_total = total;
 }
 
+/* library_set_before_upgrade: each call's `from`, and the file's version as it was then */
+static int before_calls, before_from = -1, before_seen_v = -1;
+static char before_db[300];
+
+static void before_seen(int from)
+{
+    before_calls++;
+    before_from = from;
+    before_seen_v = access(before_db, F_OK) == 0 ? (int)t_db_int(before_db, "PRAGMA user_version") : -2;
+}
+
 static void test_open_and_levelling(const char *dir)
 {
     char music[300], path[700], db[300], art[300];
@@ -109,10 +120,15 @@ static void test_open_and_levelling(const char *dir)
     }
     snprintf(db, sizeof db, "%s/open.db", dir);
     snprintf(art, sizeof art, "%s/open-art", dir);
+    /* A new database is one made at this version: said before it's made (an
+     * update's new player notes it, and the one before is then never put back) */
+    snprintf(before_db, sizeof before_db, "%s", db);
+    library_set_before_upgrade(before_seen);
     library_t *lib = library_open(db, art);
+    CHECK(before_calls == 1 && before_from == 0);
     CHECK(lib && library_scan(lib, music, NULL, NULL) == 5);
     library_close(lib);
-    CHECK(t_db_int(db, "PRAGMA user_version") == 10);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 14);
 
     /* a column an upgrade would fill, emptied: an open of an up-to-date
      * library leaves it (it doesn't look) */
@@ -121,6 +137,7 @@ static void test_open_and_levelling(const char *dir)
     CHECK(lib != NULL);
     library_close(lib);
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE sort IS NULL") == 1);
+    CHECK(before_calls == 1);                        /* (up to date: nothing to say) */
     /* ...and one from before (user_version 4) is upgraded once, saying how far
      * it has got, to the last step; library_upgrade_needed() tells it's
      * coming (about how many songs) and that it's done */
@@ -136,9 +153,12 @@ static void test_open_and_levelling(const char *dir)
     library_set_upgrade_progress(NULL, NULL);
     CHECK(lib != NULL);
     CHECK(up_calls > 10 && up_last_done == up_last_total && up_calls == up_last_total);
+    /* ...said once, before the first step: the file still at its old version then */
+    CHECK(before_calls == 2 && before_from == 4 && before_seen_v == 4);
+    library_set_before_upgrade(NULL);
     CHECK(library_upgrade_needed(db) == 0);
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE sort IS NULL") == 0);
-    CHECK(t_db_int(db, "PRAGMA user_version") == 10);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 14);
     library_close(lib);
     /* ...and one from 0.16.0 (8: the search text every word in a row, no index
      * of it) gets its search keys (name|artist|album) and their index, and
@@ -2041,7 +2061,7 @@ static void test_compilation(const char *dir)
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 70'") == 3);   /* (no flag: one per artist) */
 
     /* The flag added to the files, their dates as they were (as an old
-     * scan saw them), the library from before (no comp_read); a play and a favourite */
+     * scan saw them), the library from before (11); a play and a favourite */
     for (int i = 0; i < 3; i++) {
         snprintf(path, sizeof path, "%s/%s/%02d.flac", music, ART[i], i + 1);
         struct stat st;
@@ -2051,7 +2071,8 @@ static void test_compilation(const char *dir)
         CHECK(utimes(path, tv) == 0);
     }
     CHECK(t_db_exec(db, "UPDATE tracks SET favourite=1, play_count=4 WHERE title='Beta';"
-                        "DELETE FROM meta WHERE key='comp_read'") == SQLITE_OK);
+                        "PRAGMA user_version=11") == SQLITE_OK);
+    CHECK(library_upgrade_needed(db) > 0);
     lib = library_open(db, art);
     CHECK(lib != NULL);
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 3);   /* (Solo: left) */
@@ -2066,6 +2087,30 @@ static void test_compilation(const char *dir)
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Alpha Alone'") == 1);
     /* the artists still have their songs (Artists: each one's own) */
     CHECK(t_db_int(db, "SELECT COUNT(DISTINCT artist_id) FROM tracks WHERE album='Tapper 70'") == 3);
+
+    /* A library 0.24.1 has had (schema 10, its meta comp_read): those songs were
+     * read again there already, so not a second time */
+    CHECK(t_db_exec(db, "UPDATE tracks SET album_artist=NULL WHERE album='Tapper 70';"
+                        "INSERT INTO albums(key, title) VALUES('dup', 'Tapper 70');"   /* (a title two albums have) */
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES('comp_read', 1);"
+                        "PRAGMA user_version=10") == SQLITE_OK);
+    lib = library_open(db, art);
+    CHECK(lib != NULL);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 14);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 0);
+    library_close(lib);
+    /* ...and the same library without it (from 0.24.0): read again once */
+    CHECK(t_db_exec(db, "DELETE FROM meta WHERE key='comp_read';"
+                        "PRAGMA user_version=10") == SQLITE_OK);
+    lib = library_open(db, art);
+    CHECK(lib != NULL);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 3);
+    CHECK(t_db_exec(db, "DELETE FROM albums WHERE key='dup'") == SQLITE_OK);
+    CHECK(library_scan(lib, music, NULL, NULL) >= 0);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 70'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 70' AND album_artist='Various Artists'") == 3);
 
     /* A new library with the flag: one album from the start */
     snprintf(db, sizeof db, "%s/comp2.db", dir);
@@ -2167,10 +2212,698 @@ static void test_compilation_unflagged(const char *dir)
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album_artist=''  AND title='a.flac'") == 1);
 }
 
+/* Favourite albums, artists and playlists: each its own list, kept by what stays across rescans
+ * (an album found again by a full regroup is still a favourite), a playlist's renamed with it
+ * and dropped with it, and all brought over into a library made again (library_import_counts). */
+static int64_t first_id(library_t *lib, lib_view_t v, const char *title)
+{
+    lib_list_t l;
+    int64_t id = 0;
+    if (library_list(lib, v, 0, &l) < 0) return 0;
+    for (int i = 0; i < l.n && !id; i++) {
+        char m[300], meta[64];
+        if (library_row(lib, v, l.ids[i], m, sizeof m, meta, sizeof meta) == 0 && !strcmp(m, title)) id = l.ids[i];
+    }
+    library_list_free(&l);
+    return id;
+}
+
+/* A favourite album split by artist stays a favourite once a scan merges it into
+ * a compilation (the review's decision 2): a song by another artist, same title,
+ * added later; and a merge that didn't touch a favourite marks nothing. */
+static void test_fav_comp_merge(const char *dir)
+{
+    char music[300], db[300], art[300];
+    snprintf(music, sizeof music, "%s/favcomp", dir);
+    mkdir(music, 0755);
+    CHECK(write_song(music, "Solo", "s.flac", "Solo", "Tapper 72", 1, 2021) == 0);
+    CHECK(write_song(music, "Uno", "u1.flac", "Uno", "Tapper 73", 1, 2021) == 0);
+    snprintf(db, sizeof db, "%s/favcomp.db", dir);
+    snprintf(art, sizeof art, "%s/favcomp-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 2);
+    int64_t alb = first_id(lib, LIB_ALBUMS, "Tapper 72");
+    CHECK(alb > 0 && library_set_fav(lib, LIB_FAV_ALBUM, alb, 1) == 0);
+    library_close(lib);
+    CHECK(t_db_exec(db, "UPDATE favs SET added=12345") == SQLITE_OK);
+    t_sleep_ms(1100);
+    CHECK(write_song(music, "Duo", "d.flac", "Duo", "Tapper 72", 2, 2021) == 0);
+    CHECK(write_song(music, "Dos", "u2.flac", "Dos", "Tapper 73", 2, 2021) == 0);
+    lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 4);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 72'") == 1);
+    alb = first_id(lib, LIB_ALBUMS, "Tapper 72");
+    CHECK(alb > 0 && library_fav(lib, LIB_FAV_ALBUM, alb));
+    CHECK(library_count(lib, LIB_FAV_ALBUMS, 0) == 1);
+    int64_t other = first_id(lib, LIB_ALBUMS, "Tapper 73");                  /* (merged, never a favourite) */
+    CHECK(other > 0 && !library_fav(lib, LIB_FAV_ALBUM, other));
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT added FROM favs WHERE key LIKE 'various artists%'") == 12345);   /* (when it was marked) */
+}
+
+static void test_favs(const char *dir)
+{
+    char music[300], db[300], art[300], pldir[300];
+    snprintf(music, sizeof music, "%s/favs", dir);
+    mkdir(music, 0755);
+    CHECK(write_song(music, "One", "1.flac", "Ann", "First Light", 1, 2001) == 0);
+    CHECK(write_song(music, "One", "2.flac", "Ann", "First Light", 2, 2001) == 0);
+    CHECK(write_song(music, "Two", "1.flac", "Bob", "Second Wind", 1, 2002) == 0);
+    snprintf(db, sizeof db, "%s/favs.db", dir);
+    snprintf(art, sizeof art, "%s/favs-art", dir);
+    snprintf(pldir, sizeof pldir, "%s/favs-pl", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 3);
+    library_set_playlist_dir(lib, pldir);
+    int64_t alb = first_id(lib, LIB_ALBUMS, "Second Wind"), ann = first_id(lib, LIB_ARTISTS, "Ann");
+    int64_t pl = library_playlist_create(lib, "Road");
+    CHECK(alb > 0 && ann > 0 && pl > 0);
+    CHECK(library_count(lib, LIB_FAV_ALBUMS, 0) == 0 && !library_fav(lib, LIB_FAV_ALBUM, alb));
+    CHECK(library_set_fav(lib, LIB_FAV_ALBUM, alb, 1) == 0 && library_set_fav(lib, LIB_FAV_ARTIST, ann, 1) == 0 &&
+          library_set_fav(lib, LIB_FAV_PLAYLIST, pl, 1) == 0);
+    CHECK(library_set_fav(lib, LIB_FAV_ALBUM, alb, 1) == 0);                          /* (twice: still one) */
+    CHECK(library_set_fav(lib, LIB_FAV_ALBUM, 999999, 1) == -1);                      /* (no such album) */
+    CHECK(library_fav(lib, LIB_FAV_ALBUM, alb) && library_fav(lib, LIB_FAV_ARTIST, ann) &&
+          library_fav(lib, LIB_FAV_PLAYLIST, pl));
+    CHECK(!library_fav(lib, LIB_FAV_ARTIST, first_id(lib, LIB_ARTISTS, "Bob")));
+    /* each kind its own list: no song becomes a favourite song, no album an artist's */
+    CHECK(library_count(lib, LIB_FAV_ALBUMS, 0) == 1 && library_count(lib, LIB_FAV_ARTISTS, 0) == 1 &&
+          library_count(lib, LIB_FAV_PLAYLISTS, 0) == 1 && library_count(lib, LIB_FAVOURITES, 0) == 0);
+    lib_list_t l;
+    CHECK(library_list(lib, LIB_FAV_ALBUMS, 0, &l) == 1 && l.n == 1 && l.ids[0] == alb);
+    library_list_free(&l);
+    char m[300], meta[64];
+    CHECK(library_row(lib, LIB_FAV_ALBUMS, alb, m, sizeof m, meta, sizeof meta) == 0 && !strcmp(m, "Second Wind") &&
+          !strcmp(meta, "Bob"));
+    CHECK(library_row(lib, LIB_FAV_ARTISTS, ann, m, sizeof m, meta, sizeof meta) == 0 && !strcmp(m, "Ann"));
+    CHECK(library_row(lib, LIB_FAV_PLAYLISTS, pl, m, sizeof m, meta, sizeof meta) == 0 && !strcmp(m, "Road"));
+    /* every song of a kind (Menu on Home > Favourites' rows: Play all, Shuffle all...): the
+     * albums' and artists' in order, the playlists' each once, the songs as listed */
+    {
+        lib_list_t ann_t, bob_t, all;
+        CHECK(library_list(lib, LIB_ALBUM_TRACKS, first_id(lib, LIB_ALBUMS, "First Light"), &ann_t) == 2);
+        CHECK(library_list(lib, LIB_ALBUM_TRACKS, alb, &bob_t) == 1);
+        CHECK(library_group_tracks(lib, LIB_FAV_ALBUMS, 0, &all) == 1 && all.ids[0] == bob_t.ids[0]);
+        library_list_free(&all);
+        CHECK(library_group_tracks(lib, LIB_FAV_ARTISTS, 0, &all) == 2 && all.ids[0] == ann_t.ids[0] &&
+              all.ids[1] == ann_t.ids[1]);
+        library_list_free(&all);
+        CHECK(library_set_fav(lib, LIB_FAV_ARTIST, first_id(lib, LIB_ARTISTS, "Bob"), 1) == 0);
+        CHECK(library_group_tracks(lib, LIB_FAV_ARTISTS, 0, &all) == 3 && all.ids[2] == bob_t.ids[0]);   /* (by name) */
+        library_list_free(&all);
+        CHECK(library_set_fav(lib, LIB_FAV_ARTIST, first_id(lib, LIB_ARTISTS, "Bob"), 0) == 0);
+        int64_t road[] = {bob_t.ids[0], ann_t.ids[1], bob_t.ids[0]};             /* (one song twice) */
+        CHECK(library_playlist_add(lib, pl, road, 3) >= 0);
+        int64_t other = library_playlist_create(lib, "Other");
+        int64_t more[] = {ann_t.ids[1], ann_t.ids[0]};
+        CHECK(other > 0 && library_playlist_add(lib, other, more, 2) >= 0 && library_set_fav(lib, LIB_FAV_PLAYLIST, other, 1) == 0);
+        CHECK(library_group_tracks(lib, LIB_FAV_PLAYLISTS, 0, &all) == 3);        /* "Other" then "Road" (by name): each song once */
+        CHECK(all.n == 3 && all.ids[0] == ann_t.ids[1] && all.ids[1] == ann_t.ids[0] && all.ids[2] == bob_t.ids[0]);
+        library_list_free(&all);
+        CHECK(library_set_fav(lib, LIB_FAV_PLAYLIST, other, 0) == 0 && library_playlist_delete(lib, other) == 0);
+        CHECK(library_group_tracks(lib, LIB_FAVOURITES, 0, &all) == 0);           /* (no favourite songs yet) */
+        library_list_free(&all);
+        library_set_favourite(lib, ann_t.ids[0], 1);
+        library_set_favourite(lib, bob_t.ids[0], 1);
+        CHECK(library_group_tracks(lib, LIB_FAVOURITES, 0, &all) == 2);
+        library_list_free(&all);
+        library_set_favourite(lib, ann_t.ids[0], 0);
+        library_set_favourite(lib, bob_t.ids[0], 0);
+        library_list_free(&ann_t);
+        library_list_free(&bob_t);
+    }
+    /* all the groups made again (new ids): the favourites are found again by their keys */
+    CHECK(t_db_exec(db, "DELETE FROM albums; DELETE FROM artists; INSERT OR REPLACE INTO meta VALUES('scan_pending', 2)")
+          == SQLITE_OK);
+    CHECK(library_scan(lib, music, NULL, NULL) == 3);
+    alb = first_id(lib, LIB_ALBUMS, "Second Wind");
+    CHECK(alb > 0 && library_fav(lib, LIB_FAV_ALBUM, alb) && library_count(lib, LIB_FAV_ALBUMS, 0) == 1);
+    CHECK(library_fav(lib, LIB_FAV_ARTIST, first_id(lib, LIB_ARTISTS, "Ann")));
+    /* a playlist renamed stays a favourite; deleted, it's gone from them */
+    CHECK(library_playlist_rename(lib, pl, "Long Road") == 0 && library_fav(lib, LIB_FAV_PLAYLIST, pl));
+    library_close(lib);
+    /* a library made again: the favourites brought over */
+    char db2[300];
+    snprintf(db2, sizeof db2, "%s/favs2.db", dir);
+    lib = library_open(db2, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 3);
+    CHECK(library_import_counts(lib, db) >= 0);
+    CHECK(library_count(lib, LIB_FAV_ALBUMS, 0) == 1 && library_count(lib, LIB_FAV_ARTISTS, 0) == 1);
+    CHECK(t_db_int(db2, "SELECT COUNT(*) FROM favs WHERE kind=3") == 1);
+    library_close(lib);
+    lib = library_open(db, art);
+    library_set_playlist_dir(lib, pldir);
+    CHECK(lib && library_playlist_delete(lib, pl) == 0 && library_count(lib, LIB_FAV_PLAYLISTS, 0) == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM favs WHERE kind=3") == 0);
+    /* unmarked */
+    CHECK(library_set_fav(lib, LIB_FAV_ALBUM, alb, 0) == 0 && !library_fav(lib, LIB_FAV_ALBUM, alb));
+    library_close(lib);
+}
+
+/* Line breaks (and other control characters) in tags: a title "Part one\nPart two" was
+ * written into your playlist's file as two lines, and "Part two" read back as an entry not
+ * in the library, one more at each edit and scan (review-full-library.md F2). Tags are
+ * cleaned as they are read; a row from before that is cleaned as the file is written. */
+static void test_playlist_line_breaks(const char *dir)
+{
+    char music[300], db[300], art[300], pldir[300], path[700];
+    snprintf(music, sizeof music, "%s/breaks", dir);
+    mkdir(music, 0755);
+    snprintf(path, sizeof path, "%s/01.flac", music);
+    CHECK(write_flac(path, "Part one\nPart two", "Ann\r\nBee", "Broken\tLines", 1) == 0);
+    snprintf(path, sizeof path, "%s/02.flac", music);
+    CHECK(write_flac(path, "Plain", "Ann", "Broken\tLines", 2) == 0);
+    snprintf(db, sizeof db, "%s/breaks.db", dir);
+    snprintf(art, sizeof art, "%s/breaks-art", dir);
+    snprintf(pldir, sizeof pldir, "%s/breaks-pl", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 2);
+    library_set_playlist_dir(lib, pldir);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE title='Part one Part two' AND artist='Ann Bee'"
+                       " AND album='Broken Lines'") == 1);
+    lib_list_t songs;
+    CHECK(library_list(lib, LIB_SONGS, 0, &songs) == 2);
+    int64_t pl = library_playlist_create(lib, "Breaks");
+    CHECK(pl > 0 && library_playlist_add(lib, pl, songs.ids, songs.n) == 0);
+    library_list_free(&songs);
+    /* a row from before the tags were cleaned: cleaned in the file */
+    CHECK(t_db_exec(db, "UPDATE tracks SET title='Old'||char(10)||'row'||char(13) WHERE title='Plain'") == SQLITE_OK);
+    for (int round = 0; round < 3; round++) {
+        CHECK(library_playlist_move(lib, pl, 0, +1) == 0);
+        CHECK(library_scan(lib, music, NULL, NULL) == 2);
+    }
+    CHECK(t_db_int(db, "SELECT nmissing FROM playlists WHERE name='Breaks'") == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM playlist_missing") == 0);
+    snprintf(path, sizeof path, "%s/Breaks.m3u8", pldir);
+    char *text = t_slurp(path, NULL);
+    CHECK(text != NULL);
+    int lines = 0;
+    for (char *c = text; c && *c; c++) lines += *c == '\n';
+    CHECKF(lines == 6, "%d lines:\n%s", lines, text ? text : "");    /* #EXTM3U, #PLAYLIST, and two lines a song */
+    CHECK(text && !strchr(text, '\r') && strstr(text, "Old row "));
+    free(text);
+    library_close(lib);
+}
+
+/* The songs of a playlist in order, as text ("3 1 2": their tracks' numbers), and the
+ * positions' check: 0 to n-1, none left out or twice */
+static void pl_order(const char *db, int64_t pl, char *out, size_t cap)
+{
+    char sql[300];
+    snprintf(sql, sizeof sql, "SELECT COUNT(*) = MAX(pos) + 1 AND MIN(pos) = 0 FROM playlist_items WHERE playlist_id=%lld",
+             (long long)pl);
+    CHECK(t_db_int(db, sql) == 1);
+    sqlite3 *d = NULL;
+    sqlite3_stmt *s = NULL;
+    size_t w = 0;
+    out[0] = '\0';
+    snprintf(sql, sizeof sql, "SELECT t.track FROM playlist_items i JOIN tracks t ON t.id=i.track_id"
+             " WHERE i.playlist_id=%lld ORDER BY i.pos", (long long)pl);
+    if (sqlite3_open(db, &d) == SQLITE_OK && sqlite3_prepare_v2(d, sql, -1, &s, NULL) == SQLITE_OK)
+        while (sqlite3_step(s) == SQLITE_ROW && w + 8 < cap)
+            w += (size_t)snprintf(out + w, cap - w, "%s%d", w ? " " : "", sqlite3_column_int(s, 0));
+    sqlite3_finalize(s);
+    sqlite3_close(d);
+}
+
+/* Playlist edits: each one transaction, all or nothing (a move cut between its
+ * statements left a song at position -1; a removal renumbered the list a commit a row);
+ * a song moved with the wheel has its file written once, when the move ends
+ * (review-full-library.md F4). */
+static void test_playlist_edits(const char *dir)
+{
+    char music[300], db[300], art[300], pldir[300], file[400], order[200];
+    snprintf(music, sizeof music, "%s/edits", dir);
+    mkdir(music, 0755);
+    make_album(music, "Five", 5);
+    snprintf(db, sizeof db, "%s/edits.db", dir);
+    snprintf(art, sizeof art, "%s/edits-art", dir);
+    snprintf(pldir, sizeof pldir, "%s/edits-pl", dir);
+    snprintf(file, sizeof file, "%s/Edits.m3u8", pldir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 5);
+    library_set_playlist_dir(lib, pldir);
+    lib_list_t songs;
+    CHECK(library_list(lib, LIB_SONGS, 0, &songs) == 5);
+    int64_t pl = library_playlist_create(lib, "Edits");
+    CHECK(pl > 0 && library_playlist_add(lib, pl, songs.ids, songs.n) == 0);
+    library_list_free(&songs);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "1 2 3 4 5");
+
+    /* a move whose last statement fails: nothing moved, no song at -1 */
+    CHECK(t_db_exec(db, "CREATE TRIGGER cut BEFORE UPDATE OF pos ON playlist_items WHEN NEW.pos=1"
+                        " BEGIN SELECT RAISE(ABORT, 'cut'); END") == SQLITE_OK);
+    CHECK(library_playlist_move(lib, pl, 0, +1) == -1);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "1 2 3 4 5");
+    /* a removal whose renumbering fails: the song stays */
+    CHECK(t_db_exec(db, "DROP TRIGGER cut; CREATE TRIGGER cut BEFORE UPDATE OF pos ON playlist_items"
+                        " BEGIN SELECT RAISE(ABORT, 'cut'); END") == SQLITE_OK);
+    CHECK(library_playlist_remove(lib, pl, 1) == -1);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "1 2 3 4 5");
+    CHECK(t_db_exec(db, "DROP TRIGGER cut") == SQLITE_OK);
+    CHECK(library_playlist_remove(lib, pl, 1) == 0);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "1 3 4 5");
+    CHECK(t_db_int(db, "SELECT ntracks FROM playlists WHERE name='Edits'") == 4);
+    CHECK(library_playlist_remove(lib, pl, 3) == 0 && library_playlist_remove(lib, pl, 0) == 0);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "3 4");
+    CHECK(library_playlist_remove(lib, pl, 7) == 0);                   /* (no such place: nothing changes) */
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "3 4");
+    int64_t back[] = {0, 0, 0};
+    lib_list_t again;
+    CHECK(library_list(lib, LIB_SONGS, 0, &again) == 5);
+    if (again.n == 5) { back[0] = again.ids[0]; back[1] = again.ids[1]; back[2] = again.ids[4]; }
+    library_list_free(&again);
+    CHECK(library_playlist_add(lib, pl, back, 3) == 0);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "3 4 1 2 5");
+
+    /* moved with the wheel: the rows at each step, the file once at the end */
+    char *before = t_slurp(file, NULL);
+    CHECK(library_playlist_move_rows(lib, pl, 4, -1) == 0 && library_playlist_move_rows(lib, pl, 3, -1) == 0 &&
+          library_playlist_move_rows(lib, pl, 2, -1) == 0);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "3 5 4 1 2");
+    char *during = t_slurp(file, NULL);
+    CHECK(before && during && !strcmp(before, during));
+    CHECK(t_db_int(db, "SELECT value FROM meta WHERE key='playlist_unsaved'") == pl);
+    CHECK(library_playlist_save(lib) == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM meta WHERE key='playlist_unsaved'") == 0);
+    char *after = t_slurp(file, NULL);
+    CHECK(after && strstr(after, "Five 5\n") && strstr(after, "Five 3\n") < strstr(after, "Five 5\n") &&
+          strstr(after, "Five 5\n") < strstr(after, "Five 4\n"));
+    CHECK(library_playlist_save(lib) == 0);                            /* (nothing waiting: nothing done) */
+    free(before);
+    free(during);
+    free(after);
+    /* a move left unsaved (the player off before it ended): the next edit writes it first */
+    CHECK(library_playlist_move_rows(lib, pl, 0, +1) == 0);
+    library_close(lib);
+    lib = library_open(db, art);
+    library_set_playlist_dir(lib, pldir);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 5);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "5 3 4 1 2");                                     /* (the file not read over the rows) */
+    int64_t other = library_playlist_create(lib, "Other");
+    CHECK(other > 0 && library_playlist_add(lib, other, back, 1) == 0);
+    after = t_slurp(file, NULL);
+    CHECK(after && strstr(after, "Five 5\n") < strstr(after, "Five 3\n"));
+    free(after);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM meta WHERE key='playlist_unsaved'") == 0);
+    /* positions with a song at -1 and a gap (a move cut in the middle, before its
+     * statements were one transaction): the next edit renumbered them for ever,
+     * a commit each, as the song after -1 came round again ahead of the walk. Now
+     * they are made 0..n-1 first. (The alarm ends the test where it would hang.) */
+    alarm(30);
+    char sql[200];
+    snprintf(sql, sizeof sql, "UPDATE playlist_items SET pos=CASE pos WHEN 0 THEN -1 WHEN 4 THEN 9 ELSE pos END"
+             " WHERE playlist_id=%lld", (long long)pl);
+    CHECK(t_db_exec(db, sql) == SQLITE_OK);
+    CHECK(library_playlist_remove(lib, pl, 1) == 0);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "5 4 1 2");
+    CHECK(t_db_exec(db, sql) == SQLITE_OK);                            /* (-1 and a gap again: 3 to 9) */
+    CHECK(library_playlist_add(lib, pl, back, 1) == 0 && library_playlist_move_rows(lib, pl, 0, +1) == 0);
+    pl_order(db, pl, order, sizeof order);
+    CHECK_STR(order, "4 5 1 2 1");
+    alarm(0);
+    library_close(lib);
+}
+
+/* A retagged song keeps its measured levelling: its sound is the same. A song
+ * measured and then retagged (a title corrected on the computer) was measured
+ * again, minutes of CPU an album; so were the songs the schema 12 upgrade read
+ * again (review-full-library.md F6). Not when the sound may have changed (a
+ * new length), nor over gains the file now has in its tags. */
+static void test_retag_keeps_levelling(const char *dir)
+{
+    char music[300], db[300], art[300], a[400], b[400], c[400];
+    snprintf(music, sizeof music, "%s/retag", dir);
+    mkdir(music, 0755);
+    snprintf(a, sizeof a, "%s/a.flac", music);
+    snprintf(b, sizeof b, "%s/b.flac", music);
+    snprintf(c, sizeof c, "%s/c.flac", music);
+    CHECK(write_flac(a, "Ay", "Ann", "Retag", 1) == 0 && write_flac(b, "Bee", "Ann", "Retag", 2) == 0 &&
+          write_flac(c, "Sea", "Ann", "Retag", 3) == 0);
+    snprintf(db, sizeof db, "%s/retag.db", dir);
+    snprintf(art, sizeof art, "%s/retag-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 3);
+    int64_t id;
+    char path[700];
+    lib_rg_t rg = {.state = 2, .track_gain = -5.5f, .track_peak = 0.75f};
+    for (int i = 0; i < 3 && library_rg_next(lib, &id, path, sizeof path) == 0; i++) library_rg_store(lib, id, &rg);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE rg_state=2 AND rg_track=-5.5") == 3);
+    /* a: a new title; b: a new title and a new length; c: a new title and gains in its tags */
+    struct timeval tv[2] = {{time(NULL) + 60, 0}, {time(NULL) + 60, 0}};
+    CHECK(write_flac(a, "Ay Corrected", "Ann", "Retag", 1) == 0 && utimes(a, tv) == 0);
+    CHECK(t_write_flac(b, &(t_flac_t){.frames = 4410, .tags = {{"TITLE", "Bee Longer"}, {"ARTIST", "Ann"},
+                                                                {"ALBUM", "Retag"}, {"TRACKNUMBER", "2"}}}) == 0 &&
+          utimes(b, tv) == 0);
+    CHECK(t_write_flac(c, &(t_flac_t){.frames = 441, .tags = {{"TITLE", "Sea Tagged"}, {"ARTIST", "Ann"},
+                                                               {"ALBUM", "Retag"}, {"TRACKNUMBER", "3"},
+                                                               {"REPLAYGAIN_TRACK_GAIN", "-3.00 dB"}}}) == 0 &&
+          utimes(c, tv) == 0);
+    CHECK(library_scan(lib, music, NULL, NULL) == 3);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE title='Ay Corrected' AND rg_state=2 AND rg_track=-5.5"
+                       " AND rg_track_peak=0.75") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE title='Bee Longer' AND rg_state=0 AND rg_track IS NULL") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE title='Sea Tagged' AND rg_state=1 AND rg_track=-3") == 1);
+    library_close(lib);
+}
+
+/* The log (WAL) made small again: after a big write (a first scan's indexes, a
+ * migration) it stayed at its peak on the card for as long as the player ran
+ * (review-full-library.md F9). Here the big write is another connection's, and
+ * the library's next write, once the log has been copied back, cuts it. */
+static void test_wal_kept_small(const char *dir)
+{
+    char music[300], db[300], art[300], wal[320], path[400];
+    snprintf(music, sizeof music, "%s/walmusic", dir);
+    mkdir(music, 0755);
+    snprintf(path, sizeof path, "%s/one.flac", music);
+    CHECK(write_flac(path, "One", "Ann", "Wal", 1) == 0);
+    snprintf(db, sizeof db, "%s/wal.db", dir);
+    snprintf(wal, sizeof wal, "%s-wal", db);
+    snprintf(art, sizeof art, "%s/wal-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 1);
+    CHECK(t_db_exec(db, "PRAGMA journal_size_limit=-1;"   /* (the SQLite's own default: no limit; Apple's builds cut to 32 KB) */
+                        "CREATE TABLE big(b BLOB); INSERT INTO big SELECT zeroblob(1048576) FROM"
+                        " (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12) SELECT i FROM n);"
+                        " DROP TABLE big; PRAGMA wal_checkpoint(RESTART);") == SQLITE_OK);
+    long peak = t_file_size(wal);
+    CHECKF(peak > 12L << 20, "the log at %ld bytes", peak);
+    lib_list_t songs;
+    CHECK(library_list(lib, LIB_SONGS, 0, &songs) == 1);
+    if (songs.n == 1) library_set_resume(lib, songs.ids[0], 12345);
+    library_list_free(&songs);
+    /* cut to the library's own limit, 4 MB: not left at 12 MB (the H2's SQLite has no limit of
+     * its own), nor cut to 32 KB (the Mac's, which would hide a library that sets none) */
+    long after = t_file_size(wal);
+    CHECKF(after > 64L << 10 && after <= 4L << 20, "the log at %ld bytes after the next write", after);
+    library_close(lib);
+}
+
+/* The library's identity (library_identity): made with the database, the same for every
+ * connection and after a reopen and a scan, another for another database; one from
+ * before it gets one the first time it's asked. (Track ids are a database's own: a
+ * queue kept with them can keep this beside them.) */
+static void test_identity(const char *dir)
+{
+    char music[300], db[300], db2[300], art[300], path[400], sql[200];
+    snprintf(music, sizeof music, "%s/idmusic", dir);
+    mkdir(music, 0755);
+    snprintf(path, sizeof path, "%s/one.flac", music);
+    CHECK(write_flac(path, "One", "Ann", "Ident", 1) == 0);
+    snprintf(db, sizeof db, "%s/id.db", dir);
+    snprintf(db2, sizeof db2, "%s/id2.db", dir);
+    snprintf(art, sizeof art, "%s/id-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib != NULL);
+    int64_t id = lib ? library_identity(lib) : 0;
+    CHECK(id > 0 && t_db_int(db, "SELECT value FROM meta WHERE key='library_id'") == id);   /* (made with it) */
+    library_t *other = library_open(db, art), *reader = lib ? library_open_reader(lib) : NULL;
+    CHECK(other && library_identity(other) == id && reader && library_identity(reader) == id);
+    library_close(other);
+    library_close(reader);
+    CHECK(library_scan(lib, music, NULL, NULL) == 1 && library_identity(lib) == id);
+    library_close(lib);
+    lib = library_open(db, art);
+    CHECK(lib && library_identity(lib) == id);
+    library_close(lib);
+    lib = library_open(db2, art);                                      /* another library */
+    int64_t id2 = lib ? library_identity(lib) : 0;
+    CHECK(id2 > 0 && id2 != id);
+    library_close(lib);
+    /* a library from before it: one made when first asked, then kept */
+    CHECK(t_db_exec(db, "DELETE FROM meta WHERE key='library_id'") == SQLITE_OK);
+    lib = library_open(db, art);
+    int64_t id3 = lib ? library_identity(lib) : 0;
+    CHECK(id3 > 0 && id3 != id && lib && library_identity(lib) == id3);
+    snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM meta WHERE key='library_id' AND value=%lld", (long long)id3);
+    CHECK(t_db_int(db, sql) == 1);
+    library_close(lib);
+}
+
+/* ---- songs moved or renamed keep what was known of them (the review's decision 16) ----
+ * A song is known by its path: a folder renamed on a computer lost its songs'
+ * plays, skips, favourite, resume place, measured levelling and play log
+ * (review-full-library.md F3). A scan matches each song gone to one it added, one
+ * to one (the same size, length, codec and file name; or the same title, artist,
+ * album and length), and the new song takes the old one's id and all of that.
+ * Never when unsure: two copies of a file get nothing. */
+
+/* The id of the song whose path ends in `end` (0: none, or more than one) */
+static int64_t mv_id(const char *db, const char *end)
+{
+    char sql[600];
+    snprintf(sql, sizeof sql, "SELECT CASE WHEN COUNT(*)=1 THEN MAX(id) ELSE 0 END FROM tracks WHERE path LIKE '%%/%s'", end);
+    return t_db_int(db, sql);
+}
+
+/* A column of song id */
+static int64_t mv_col(const char *db, int64_t id, const char *col)
+{
+    char sql[300];
+    snprintf(sql, sizeof sql, "SELECT %s FROM tracks WHERE id=%lld", col, (long long)id);
+    return t_db_int(db, sql);
+}
+
+static int64_t mv_plays(const char *db, int64_t id)
+{
+    char sql[200];
+    snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM plays WHERE track_id=%lld", (long long)id);
+    return t_db_int(db, sql);
+}
+
+/* A full rebuild of the groups after the scan's changes nothing */
+static int mv_groups_right(library_t *lib, const char *db)
+{
+    char *before = groups_text(db);
+    library_test_rebuild_groups(lib);
+    char *after = groups_text(db);
+    int same = before && after && !strcmp(before, after);
+    if (!same && before && after) first_diff("songs moved: groups", before, after);
+    sqlite3_free(before);
+    sqlite3_free(after);
+    return same;
+}
+
+static void mv_rename(const char *music, const char *from, const char *to)
+{
+    char a[700], b[700];
+    snprintf(a, sizeof a, "%s/%s", music, from);
+    snprintf(b, sizeof b, "%s/%s", music, to);
+    CHECKF(rename(a, b) == 0, "%s to %s", from, to);
+}
+
+static void mv_remove(const char *music, const char *file)
+{
+    char a[700];
+    snprintf(a, sizeof a, "%s/%s", music, file);
+    CHECK(remove(a) == 0);
+}
+
+static int mv_stop_at;
+static void mv_stop(int done, int total, const char *path, void *ctx)
+{
+    (void)path;
+    if (total > 0 && done >= mv_stop_at) library_scan_cancel(ctx);
+}
+
+static void test_moved_songs(const char *dir)
+{
+    char music[300], db[300], art[300], pldir[300], m3u[400], path[1100];
+    snprintf(music, sizeof music, "%s/moved", dir);
+    mkdir(music, 0755);
+    snprintf(db, sizeof db, "%s/moved.db", dir);
+    snprintf(art, sizeof art, "%s/moved-art", dir);
+    snprintf(pldir, sizeof pldir, "%s/moved-pl", dir);
+    for (int i = 1; i <= 3; i++) {
+        char f[16];
+        snprintf(f, sizeof f, "%02d.flac", i);
+        CHECK(write_song(music, "Abbey Road (1969)", f, "Ann", "Abbey Road", i, 1969) == 0);
+    }
+    /* a playlist file from a computer, naming a song by the path it has now */
+    snprintf(m3u, sizeof m3u, "%s/road.m3u", music);
+    FILE *f = fopen(m3u, "wb");
+    if (f) {
+        fputs("Abbey Road (1969)/03.flac\n", f);
+        fclose(f);
+    }
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 3);
+    library_set_playlist_dir(lib, pldir);
+    int64_t one = mv_id(db, "Abbey Road (1969)/01.flac"), two = mv_id(db, "Abbey Road (1969)/02.flac");
+    int64_t three = mv_id(db, "Abbey Road (1969)/03.flac");
+    CHECK(one > 0 && two > 0 && three > 0);
+    int64_t now = (int64_t)time(NULL);
+    library_played(lib, one, 0, now - 100);
+    library_played(lib, one, 0, now - 50);
+    library_played(lib, two, 1, now - 40);                 /* (a skip) */
+    library_set_favourite(lib, one, 1);
+    library_set_resume(lib, three, 54321);
+    lib_rg_t rg = {.state = 2, .track_gain = -4.5f, .track_peak = 0.5f};
+    library_rg_store(lib, one, &rg);
+    int64_t pl = library_playlist_create(lib, "Keep");     /* (your own: its file names the songs' paths) */
+    int64_t both[2] = {two, one};
+    CHECK(pl > 0 && library_playlist_add(lib, pl, both, 2) == 0);
+    CHECK(library_scan(lib, music, NULL, NULL) == 3);       /* (your playlist's file read: nothing changes) */
+    {
+        lib_list_t l;
+        CHECK(library_list(lib, LIB_PLAYLIST_TRACKS, pl, &l) == 2 && l.ids[0] == two && l.ids[1] == one);
+        library_list_free(&l);
+    }
+
+    /* 1. the folder renamed: the same ids, and all they had */
+    mv_rename(music, "Abbey Road (1969)", "Abbey Road");
+    CHECK(library_scan(lib, music, NULL, NULL) == 3);
+    CHECK(mv_id(db, "Abbey Road/01.flac") == one && mv_id(db, "Abbey Road/02.flac") == two &&
+          mv_id(db, "Abbey Road/03.flac") == three);
+    CHECK(mv_col(db, one, "play_count") == 2 && mv_col(db, one, "favourite") == 1 && mv_col(db, one, "last_played") == now - 50);
+    CHECK(mv_col(db, one, "rg_state") == 2 && t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE rg_track=-4.5") == 1);
+    CHECK(mv_col(db, two, "skip_count") == 1 && mv_col(db, three, "resume_ms") == 54321);
+    CHECK(mv_plays(db, one) == 2);                         /* (the play log: On repeat) */
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM moved") == 3);
+    CHECK(library_count(lib, LIB_FAVOURITES, 0) == 1);
+    CHECK(library_track_old_path(lib, three, 0, path, sizeof path) == 0 && strstr(path, "Abbey Road (1969)/03.flac") &&
+          library_track_old_path(lib, three, 1, path, sizeof path) == -1);
+    {
+        lib_list_t l;                                       /* your playlist, its file naming the old paths */
+        CHECK(library_list(lib, LIB_PLAYLIST_TRACKS, pl, &l) == 2 && l.ids[0] == two && l.ids[1] == one);
+        library_list_free(&l);
+    }
+    /* the computer's playlist names the old path: the song found by it */
+    CHECK(t_db_int(db, "SELECT ntracks*10+nmissing FROM playlists WHERE name='road'") == 10);
+    snprintf(path, sizeof path, "SELECT track_id FROM playlist_items WHERE playlist_id=(SELECT id FROM playlists WHERE name='road')");
+    CHECK(t_db_int(db, path) == three);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM meta WHERE key='scan_new_from'") == 0);
+    CHECK(mv_groups_right(lib, db));
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE ntracks>0") == 1);
+
+    /* 2. a file renamed: found by its tags */
+    mv_rename(music, "Abbey Road/02.flac", "Abbey Road/Something.flac");
+    CHECK(library_scan(lib, music, NULL, NULL) == 3);
+    CHECK(mv_id(db, "Abbey Road/Something.flac") == two && mv_col(db, two, "skip_count") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM moved") == 4);
+    CHECK(mv_groups_right(lib, db));
+    /* and back where it was: its path no longer an old one */
+    mv_rename(music, "Abbey Road/Something.flac", "Abbey Road/02.flac");
+    CHECK(library_scan(lib, music, NULL, NULL) == 3);
+    CHECK(mv_id(db, "Abbey Road/02.flac") == two && mv_col(db, two, "skip_count") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM moved WHERE path LIKE '%/Abbey Road/02.flac'") == 0);
+    {
+        lib_list_t l;                                       /* (your playlist still has it, a scan of changes later) */
+        CHECK(library_list(lib, LIB_PLAYLIST_TRACKS, pl, &l) == 2 && l.ids[0] == two && l.ids[1] == one);
+        library_list_free(&l);
+    }
+    CHECK(t_db_int(db, "SELECT ntracks*10+nmissing FROM playlists WHERE name='road'") == 10);
+
+    /* 3. two copies of a song where there was one: neither is sure to be it, nothing moves */
+    CHECK(write_song(music, "Twin", "t.flac", "Bea", "Pairs", 1, 0) == 0);
+    CHECK(library_scan(lib, music, NULL, NULL) == 4);
+    int64_t twin = mv_id(db, "Twin/t.flac");
+    library_played(lib, twin, 0, now - 30);
+    mv_remove(music, "Twin/t.flac");
+    CHECK(write_song(music, "Copy A", "t.flac", "Bea", "Pairs", 1, 0) == 0 &&
+          write_song(music, "Copy B", "t.flac", "Bea", "Pairs", 1, 0) == 0);
+    CHECK(library_scan(lib, music, NULL, NULL) == 5);
+    int64_t ca = mv_id(db, "Copy A/t.flac"), cb = mv_id(db, "Copy B/t.flac");
+    CHECK(ca > 0 && cb > 0 && ca != twin && cb != twin);
+    CHECK(mv_col(db, ca, "play_count") + mv_col(db, cb, "play_count") == 0 && mv_plays(db, twin) == 0);
+    /* ...nor one where there were two */
+    library_played(lib, ca, 0, now - 20);
+    library_played(lib, cb, 0, now - 10);
+    mv_remove(music, "Copy A/t.flac");
+    mv_remove(music, "Copy B/t.flac");
+    CHECK(write_song(music, "Copy C", "t.flac", "Bea", "Pairs", 1, 0) == 0);
+    CHECK(library_scan(lib, music, NULL, NULL) == 4);
+    int64_t cc = mv_id(db, "Copy C/t.flac");
+    CHECK(cc > 0 && cc != ca && cc != cb && mv_col(db, cc, "play_count") == 0);
+    CHECK(mv_groups_right(lib, db));
+
+    /* 4. moved to another folder and its tags edited (another size): by its title, artist,
+     * album and length; edited where those are (a new title), it is another song */
+    snprintf(path, sizeof path, "%s/Edit", music);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/Edit/e.flac", music);
+    CHECK(write_flac_tags(path, "Elsewhere", "Cy", NULL, "Edits", NULL, NULL, 2001, 1) == 0);
+    snprintf(path, sizeof path, "%s/Edit/f.flac", music);
+    CHECK(write_flac_tags(path, "Fixed", "Cy", NULL, "Edits", NULL, NULL, 2001, 2) == 0);
+    CHECK(library_scan(lib, music, NULL, NULL) == 6);
+    int64_t e = mv_id(db, "Edit/e.flac"), fx = mv_id(db, "Edit/f.flac");
+    library_played(lib, e, 0, now - 5);
+    library_played(lib, e, 0, now - 4);
+    library_played(lib, fx, 0, now - 3);
+    library_set_favourite(lib, fx, 1);
+    int64_t size_e = mv_col(db, e, "size");
+    mv_remove(music, "Edit/e.flac");
+    mv_remove(music, "Edit/f.flac");
+    snprintf(path, sizeof path, "%s/Edited", music);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/Edited/e.flac", music);
+    CHECK(write_flac_tags(path, "Elsewhere", "Cy", NULL, "Edits", "Ambient", "Dee", 2002, 1) == 0);
+    snprintf(path, sizeof path, "%s/Edited/f.flac", music);
+    CHECK(write_flac_tags(path, "Fixed (Remastered)", "Cy", NULL, "Edits", NULL, NULL, 2001, 2) == 0);
+    CHECK(library_scan(lib, music, NULL, NULL) == 6);
+    CHECK(mv_id(db, "Edited/e.flac") == e && mv_col(db, e, "play_count") == 2 && mv_col(db, e, "size") != size_e);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE genre='Ambient' AND year=2002") == 1);   /* (its new tags) */
+    int64_t fy = mv_id(db, "Edited/f.flac");
+    CHECK(fy > 0 && fy != fx && mv_col(db, fy, "play_count") == 0 && mv_col(db, fy, "favourite") == 0);
+    CHECK(mv_plays(db, fx) == 0);
+    CHECK(mv_groups_right(lib, db));
+
+    /* 5. a scan stopped part way through the songs of a folder renamed, a new one played
+     * meanwhile: the next scan finds them all, the new one's play added to the old's */
+    for (int i = 1; i <= 40; i++) {
+        char fn[16];
+        snprintf(fn, sizeof fn, "%02d.flac", i);
+        CHECK(write_song(music, "Many", fn, "Dot", "Lots", i, 0) == 0);
+    }
+    CHECK(library_scan(lib, music, NULL, NULL) == 46);
+    int64_t first = mv_id(db, "Many/01.flac"), last = mv_id(db, "Many/40.flac");
+    library_played(lib, first, 0, now - 2);
+    library_played(lib, last, 0, now - 2);
+    mv_rename(music, "Many", "Many More");
+    mv_stop_at = 20;                                       /* (told every 25 files: stopped after the 26th) */
+    CHECK(library_scan(lib, music, mv_stop, lib) == -1);
+    int64_t early = mv_id(db, "Many More/01.flac");
+    CHECKF(early > 0 && early != first && t_db_int(db, "SELECT COUNT(*) FROM meta WHERE key='scan_new_from'") == 1,
+           "stopped: new %lld", (long long)early);
+    library_played(lib, early, 0, now - 1);
+    CHECK(library_scan(lib, music, NULL, NULL) == 46);
+    CHECK(mv_id(db, "Many More/01.flac") == first && mv_col(db, first, "play_count") == 2 && mv_plays(db, first) == 2);
+    CHECK(mv_id(db, "Many More/40.flac") == last && mv_col(db, last, "play_count") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE path LIKE '%/Many More/%'") == 40 &&
+          t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE path LIKE '%/Many/%'") == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM plays WHERE track_id NOT IN (SELECT id FROM tracks)") == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM meta WHERE key='scan_new_from'") == 0);
+    CHECK(mv_groups_right(lib, db));
+
+    /* the old paths of songs that are gone go with them */
+    mv_remove(music, "Abbey Road/03.flac");
+    CHECK(library_scan(lib, music, NULL, NULL) == 45);
+    CHECK(library_track_old_path(lib, three, 0, path, sizeof path) == -1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM moved WHERE id NOT IN (SELECT id FROM tracks)") == 0);
+    library_close(lib);
+}
+
 int main(void)
 {
     char dir[200];
     t_mkdtemp(dir, sizeof dir, "fathom-test-scan");
+    test_moved_songs(dir);
+    test_playlist_edits(dir);
+    test_retag_keeps_levelling(dir);
+    test_wal_kept_small(dir);
+    test_identity(dir);
+    test_playlist_line_breaks(dir);
     test_open_and_levelling(dir);
     test_scans(dir);
     test_playlist_during_scan(dir);
@@ -2192,5 +2925,8 @@ int main(void)
     test_check_and_import(dir);
     test_compilation(dir);
     test_compilation_unflagged(dir);
+    test_favs(dir);
+    test_fav_comp_merge(dir);
+    if (!t_fails) t_rm_rf(dir);                    /* (kept when something failed, to look at) */
     return t_result();
 }

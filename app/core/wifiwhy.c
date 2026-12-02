@@ -76,8 +76,8 @@ void wifiwhy_line(wifiwhy_info_t *w, const char *line)
     }
     /* "Trying to associate with 11:22:.. (SSID='Home' freq=2472 MHz)": the channel */
     if (strstr(line, "Trying to associate") || strstr(line, "Trying to authenticate")) {
-        int f = number_after(line, "freq=");
-        if (f > 0 && wifiwhy_channel(f)) w->channel = wifiwhy_channel(f);
+        int c = wifiwhy_channel(number_after(line, "freq="));   /* (none: -1, channel 0) */
+        if (c) w->channel = c;
         return;
     }
     if (strstr(line, "CTRL-EVENT-NETWORK-NOT-FOUND")) {

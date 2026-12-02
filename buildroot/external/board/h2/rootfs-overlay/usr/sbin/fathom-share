@@ -42,6 +42,18 @@ export LD_LIBRARY_PATH=$S/usr/lib:$S/lib:$W/usr/lib:$W/lib:$BT/usr/lib:$BT/lib
 say() { echo "share: $1" >&2; }
 alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 
+# Every mdnsd, not only the one in mdnsd.pid: one that outlived an "off" (slow to
+# go, or its lighttpd gone first so that "on" started another) answered beside
+# the new one and kept its memory for good (two were found on the H2). Only the
+# drive's mdnsd is on the H2 (post-build.sh leaves Buildroot's out).
+mdnsd_stop() {
+    p=$(pidof mdnsd) || return 0
+    kill $p 2>/dev/null
+    for i in $(seq 1 20); do pidof mdnsd > /dev/null || return 0; sleep 0.1; done
+    p=$(pidof mdnsd) && kill -9 $p 2>/dev/null
+    return 0
+}
+
 case "$1" in
 on)
     alive lighttpd && { echo on; exit 0; }
@@ -91,15 +103,15 @@ CONF
     # (mdnsd answers for the service's name as the host: fathom-h2.local)
     printf 'name fathom-h2\ntype _webdavs._tcp\nport 443\ntxt path=/\n' > $RUN/mdns.d/webdav.service
     if [ -x $S/usr/sbin/mdnsd ]; then
+        mdnsd_stop
         nice -n 19 $S/usr/sbin/mdnsd -n -i wlan0 $RUN/mdns.d > /dev/null 2>&1 &
         echo $! > $RUN/mdnsd.pid
     fi
     echo on
     ;;
 off)
-    for p in mdnsd lighttpd; do
-        alive $p && kill "$(cat $RUN/$p.pid)"
-    done
+    alive lighttpd && kill "$(cat $RUN/lighttpd.pid)"
+    mdnsd_stop
     for i in $(seq 1 30); do alive lighttpd || break; sleep 0.1; done
     alive lighttpd && kill -9 "$(cat $RUN/lighttpd.pid 2>/dev/null)" 2>/dev/null   # (it may just have gone)
     rm -f $RUN/*.pid

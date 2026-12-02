@@ -8,6 +8,8 @@
 #include "main_int.h"
 #include "audio/gain.h"
 #include "ui/sound_text.h"
+#include "core/clock.h"
+#include "core/pods.h"
 
 /* ---- volume and output routing ----
  *
@@ -30,8 +32,10 @@ int g_usb_card = -1;                    /* card number while a USB DAC is the ou
 
 static int vol_limit(void);
 static int hp_cap(void);
+static int hp_level(void);
 static int bt_limit_pct(void);
 static int bt_cap(void);
+static void volume_report(void);
 
 static void volume_show(int raw)
 {
@@ -40,14 +44,18 @@ static void volume_show(int raw)
     if (raw <= g_mix.min) snprintf(t, sizeof t, "%s", tr("muted"));
     else snprintf(t, sizeof t, "%s%d.%d dB%s", tenths < 0 ? "-" : "", abs(tenths) / 10, abs(tenths) % 10,
                   vol_limit() && raw >= hp_cap() ? tr(" (limit)") : "");
-    ui_level("Volume", raw - g_mix.min, g_mix.max - g_mix.min, t);
+    ui_volume(raw - g_mix.min, g_mix.max - g_mix.min, t, 1);
 }
 
 /* Route by the jacks and set the level for that route; pop-free order. */
 void route_apply(int announce)
 {
     if (g_mix.fd < 0) return;
-    if (g_usb_card >= 0 || out_router_on_bt()) { mixer_set(&g_mix, g_mix.min); return; }   /* a USB DAC or Bluetooth plays */
+    if (g_usb_card >= 0 || out_router_on_bt()) {        /* a USB DAC or Bluetooth plays */
+        mixer_set(&g_mix, g_mix.min);
+        volume_report();
+        return;
+    }
     audio_route_t want = g_jack_hp || !g_have_route ? ROUTE_HEADPHONES : ROUTE_LINE_OUT;
     if (want != g_route) {
         mixer_set(&g_mix, g_mix.min);                   /* mute while switching */
@@ -56,9 +64,10 @@ void route_apply(int announce)
         struct timespec ts = {0, 20 * 1000 * 1000};
         nanosleep(&ts, NULL);
     }
-    if (g_route == ROUTE_HEADPHONES) mixer_set(&g_mix, g_user_vol > hp_cap() ? hp_cap() : g_user_vol);
+    if (g_route == ROUTE_HEADPHONES) mixer_set(&g_mix, hp_level());
     else mixer_set(&g_mix, g_jack_lo ? g_mix.max : g_mix.min);
     ui_set_output(g_route == ROUTE_HEADPHONES ? "Headphones" : "Line out");
+    volume_report();
     if (announce)
         ui_toast(g_route == ROUTE_HEADPHONES ? "Headphones" : "Line out", 1200);
 }
@@ -89,13 +98,20 @@ static int hp_cap(void)
     return c < g_mix.min ? g_mix.min : c;
 }
 
+/* ...and their level: the one set, no higher than that */
+static int hp_level(void)
+{
+    int cap = hp_cap();
+    return g_user_vol > cap ? cap : g_user_vol;
+}
+
 void volume_step(int dir)
 {
     if (out_router_on_bt()) {               /* the headphones' own volume (AVRCP), or bluez-alsa's */
         int v = bt_volume_step(dir);
         char t[48];
-        snprintf(t, sizeof t, "%d %%%s", (v * 100 + 63) / 127, bt_limit_pct() < 100 && v >= bt_cap() ? tr(" (limit)") : "");
-        ui_level("Volume", v, 127, t);
+        snprintf(t, sizeof t, "%d%%%s", (v * 100 + 63) / 127, bt_limit_pct() < 100 && v >= bt_cap() ? tr(" (limit)") : "");
+        ui_volume(v, 127, t, 1);
         return;
     }
     if (g_usb_card >= 0) { usb_volume_step(dir); return; }
@@ -182,6 +198,18 @@ static long usb_cap(void)
     return c < g_usb_lo ? g_usb_lo : c;
 }
 
+/* The volume of what plays now, told to the screen without its pop-up (a
+ * layout's {volume}, a knob): at the start, and when the output changes */
+static void volume_report(void)
+{
+    if (g_usb_card >= 0) ui_volume((int)(g_usb_cdb - g_usb_lo), (int)(g_usb_hi - g_usb_lo), NULL, 0);
+    else if (out_router_on_bt()) ui_volume(bt_volume_now(), 127, NULL, 0);
+    else if (g_mix.fd >= 0) {
+        int raw = g_route == ROUTE_LINE_OUT ? g_mix.max : hp_level();
+        ui_volume(raw - g_mix.min, g_mix.max - g_mix.min, NULL, 0);
+    } else ui_volume(-1, 0, NULL, 0);
+}
+
 static void usb_volume_step(int dir)
 {
     long v = g_usb_cdb + dir * 100L, cap = usb_cap();
@@ -191,7 +219,7 @@ static void usb_volume_step(int dir)
     long a = labs(g_usb_cdb);
     snprintf(t, sizeof t, "%s%ld.%ld dB%s", g_usb_cdb < 0 ? "-" : "", a / 100, (a % 100) / 10,
              vol_limit() && g_usb_cdb >= cap ? tr(" (limit)") : "");
-    ui_level("Volume", (int)(g_usb_cdb - g_usb_lo), (int)(g_usb_hi - g_usb_lo), t);
+    ui_volume((int)(g_usb_cdb - g_usb_lo), (int)(g_usb_hi - g_usb_lo), t, 1);
     char rec[24];
     snprintf(rec, sizeof rec, "%ld", g_usb_cdb);
     file_put_small(g_usb_vol_path, rec, 0);
@@ -550,7 +578,7 @@ void hook_sound_value(int what, char *out, size_t cap)
     } else if (on_bt_now()) {
         int p = bt_limit_pct();
         if (p >= 100) snprintf(out, cap, "%s", tr("Off"));
-        else snprintf(out, cap, "%d %%", p);
+        else snprintf(out, cap, "%d%%", p);
     } else {
         sound_text_limit_db(vol_limit(), out, cap);
     }
@@ -601,7 +629,7 @@ static void dop_apply(void)
 /* ---- Pure mode and the signal path ----
  * Pure mode ("pure.<output>", per output like the EQ) bypasses the EQ, the
  * balance and the levelling, keeping their choices for when it's off. With it
- * on, Now Playing says "Bit+" while nothing changes the samples between
+ * on, Now Playing says "Bit-perfect" while nothing changes the samples between
  * the file and the DAC. Settings > Sound > Output shows each stage. */
 static int pure_on(void)
 {
@@ -614,12 +642,20 @@ void levelling_apply(void)
                                                            : (levelling_t)settings_get_int("sound.levelling", LEVEL_OFF));
 }
 
-/* The samples reach the DAC exactly as decoded from a lossless file. */
+/* The bits per sample the DAC took: fewer than asked on one with no deeper
+ * format (a 16-bit-only USB DAC). */
+static unsigned wire_bits(const eng_status_t *st)
+{
+    return st->wire_bits ? st->wire_bits : st->out_fmt.bits;
+}
+
+/* The samples reach the DAC exactly as decoded from a lossless file (judged on
+ * what the DAC took: a 24-bit file on a 16-bit-only DAC was "Bit-perfect"). */
 static int path_bitperfect(const eng_status_t *st)
 {
     return st->fmt.rate && st->fmt.bits && !st->stream && st->untouched && !on_bt_now() &&
            st->out_fmt.rate == st->fmt.rate && st->out_fmt.channels == st->fmt.channels &&
-           st->out_fmt.bits >= st->fmt.bits;
+           wire_bits(st) >= st->fmt.bits;
 }
 
 static void pure_report(void)
@@ -681,6 +717,7 @@ int hook_signal_path(int i, char *label, size_t lc, char *value, size_t vc)
         WHY(st.width != WIDTH_NORMAL, tr("stereo width"));
         WHY(st.gain != 1.0f, tr("software volume"));
         WHY(st.out_fmt.rate && st.out_fmt.rate != st.fmt.rate, tr("resampled"));
+        WHY(!on_bt_now() && st.fmt.bits && wire_bits(&st) < st.fmt.bits, tr("fewer bits at the DAC"));
         WHY(!st.fmt.bits && strncmp(st.fmt.codec, "DSD", 3), tr("lossy file"));
         WHY(!st.fmt.bits && !strncmp(st.fmt.codec, "DSD", 3), tr("DSD made PCM"));
         WHY(st.stream, tr("a stream"));
@@ -746,9 +783,9 @@ int hook_signal_path(int i, char *label, size_t lc, char *value, size_t vc)
         if (!d[0]) snprintf(value, vc, "-");
         else if (sscanf(d, "Bluetooth %15s %f kHz", codec, &khz) == 2) snprintf(value, vc, "%s 16-bit %.1f kHz", codec, khz);
         else if (sscanf(d, "%*s %15s %u Hz", f, &rate) == 2) {
-            int bits = !strcmp(f, "S16_LE") ? 16 : !strcmp(f, "S32_LE") ? 32 : 24;
+            unsigned bits = st.wire_bits ? st.wire_bits : !strcmp(f, "S16_LE") ? 16 : !strcmp(f, "S32_LE") ? 32 : 24;
             fmt_khz(k, sizeof k, rate);
-            snprintf(value, vc, "%d-bit %s", bits, k);
+            snprintf(value, vc, "%u-bit %s", bits, k);
         } else snprintf(value, vc, "%s", d);
         break;
     }
@@ -827,8 +864,117 @@ int hook_eq_remove(const char *name)
     return 0;
 }
 
+/* A profile renamed: its file (AutoEQ's "NAME ParametricEQ.txt" becomes "TO.txt"), and every
+ * output's choice of it (eq.headphones, eq.bt.ADDR ...). Not over another profile. */
+int hook_eq_rename(const char *from, const char *to)
+{
+    char path[700], dest[700], have[64][64];
+    int n = eq_names(have, 64);
+    for (int i = 0; i < n; i++)
+        if (!strcasecmp(have[i], to) && strcasecmp(from, to)) return -1;   /* (another's name; a change of case is fine) */
+    eq_path(from, path, sizeof path);
+    snprintf(dest, sizeof dest, "%s/eq/%s.txt", g_data_dir, to);
+    if (strcmp(path, dest) && rename(path, dest)) return -1;
+    settings_replace("eq.", from, to);
+    eq_apply();
+    return 0;
+}
+
+/* The address of the headphones played to ("11:22:33:44:55:66"), from the
+ * bluez-alsa PCM's path (.../dev_11_22_33_44_55_66/...): "" none. */
+void bt_routed_addr(char *out, size_t cap)
+{
+    out[0] = '\0';
+    const char *d = strstr(g_bt_routed, "/dev_");
+    if (!d || strlen(d + 5) < 17 || cap < 18) return;
+    memcpy(out, d + 5, 17);
+    out[17] = '\0';
+    for (int i = 2; i < 17; i += 3) out[i] = ':';
+}
+
+/* ---- AirPods: a bud out pauses, back in plays again; their battery ----
+ * fathom-avrcp writes what headphones that speak Apple's accessory protocol
+ * report to /tmp/fathom-pods (core/pods.h); looked at on bt_poll's beat. */
+static struct {
+    int have;                    /* a report from the headphones played to */
+    pods_t p;
+    pods_ear_t ear;
+    uint32_t toast_until;        /* just connected: the battery's toast until then, once it's known */
+    char name[64];
+} PD;
+
+static void pods_poll(void)
+{
+    static struct timespec seen;
+    struct stat st;
+    if (stat(PODS_FILE, &st) != 0) {
+        if (PD.have) { PD.have = 0; pods_ear_reset(&PD.ear); ui_bt_changed(); }
+        return;
+    }
+    if (PD.have && st.st_mtim.tv_sec == seen.tv_sec && st.st_mtim.tv_nsec == seen.tv_nsec) return;
+    seen = st.st_mtim;
+    char text[256] = "";
+    FILE *f = fopen(PODS_FILE, "re");
+    if (!f) return;
+    size_t len = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[len] = '\0';
+    pods_t p;
+    if (pods_parse(&p, text) < 0) return;
+    /* The case's level is only told while a bud is in it: kept in the settings
+     * (for each pair of headphones) and shown as last seen the rest of the time */
+    char hp[18], key[40];
+    bt_routed_addr(hp, sizeof hp);
+    if (hp[0]) {
+        snprintf(key, sizeof key, "bluetooth.case_%s", hp);
+        for (char *c = key; *c; c++) if (*c == ':') *c = '_';
+        int kept = settings_get_int(key, -1);
+        if (p.level[PODS_CASE] >= 0) { if (kept != p.level[PODS_CASE]) settings_set_int(key, p.level[PODS_CASE]); }
+        else if (kept >= 0 && kept <= 100) p.level[PODS_CASE] = kept;
+    }
+    int battery = !PD.have || memcmp(p.level, PD.p.level, sizeof p.level) || memcmp(p.charging, PD.p.charging, sizeof p.charging);
+    if (!PD.have) pods_ear_reset(&PD.ear);
+    PD.p = p;
+    PD.have = 1;
+    player_now_t n = {0};
+    if (g_player) player_now(g_player, &n);
+    uint32_t now = clock_ms32();
+    switch (pods_ear_step(&PD.ear, pods_in_ear(&p), n.playing, now, settings_get_int("bluetooth.ear_pause", 1))) {
+    case PODS_PAUSE: fprintf(stderr, "bluetooth: a bud out of an ear: paused\n"); ui_key(UI_KEY_PLAY); break;
+    case PODS_PLAY: fprintf(stderr, "bluetooth: the buds back in: playing again\n"); ui_key(UI_KEY_PLAY); break;
+    default: break;
+    }
+    if (PD.toast_until && (int32_t)(PD.toast_until - now) > 0) {
+        char b[48], msg[128];
+        pods_battery_text(&p, 1, b, sizeof b);
+        if (b[0]) {
+            snprintf(msg, sizeof msg, "%s\n%s", PD.name, b);
+            ui_toast(msg, 3000);
+            PD.toast_until = 0;
+        }
+    }
+    if (battery) ui_bt_changed();
+}
+
+/* Settings > Bluetooth's devices, with the battery of the headphones played to
+ * when they report it. */
+int bt_devices_with_battery(ui_bt_dev_t *out, int max)
+{
+    int n = bt_ui_devices(out, max);
+    char hp[18];
+    bt_routed_addr(hp, sizeof hp);
+    for (int i = 0; i < n; i++) {
+        out[i].battery[0] = out[i].battery_case[0] = '\0';
+        if (!PD.have || !hp[0] || strcasecmp(out[i].addr, hp)) continue;
+        pods_battery_text(&PD.p, 0, out[i].battery, sizeof out[i].battery);
+        if (PD.p.level[PODS_CASE] >= 0) snprintf(out[i].battery_case, sizeof out[i].battery_case, "Case: %d%%", PD.p.level[PODS_CASE]);
+    }
+    return n;
+}
+
 /* Once a second while Bluetooth is on: what's playing, for fathom-avrcp (what
- * the headphones see of the player). Rewritten only when it changed. */
+ * the headphones see of the player), and the headphones it plays to.
+ * Rewritten only when it changed. */
 #define NOW_FILE "/tmp/fathom-now"
 void now_publish(lv_timer_t *t)
 {
@@ -840,11 +986,12 @@ void now_publish(lv_timer_t *t)
     }
     player_now_t n;
     player_now(g_player, &n);
-    char buf[sizeof last];
-    snprintf(buf, sizeof buf, "status %s\nid %lld\nlen %u\npos %u\ntitle %s\nartist %s\nalbum %s\n",
+    char buf[sizeof last], hp[18];
+    bt_routed_addr(hp, sizeof hp);
+    snprintf(buf, sizeof buf, "status %s\nid %lld\nlen %u\npos %u\ntitle %s\nartist %s\nalbum %s\nheadphones %s\n",
              n.playing ? "Playing" : n.active && !n.stopped ? "Paused" : "Stopped",
              n.radio ? -2 - (long long)player_seq(g_player) : (long long)n.track.id,   /* radio: new song, new id */
-             (unsigned)n.len_ms, (unsigned)n.pos_ms, n.track.title, n.track.artist, n.track.album);
+             (unsigned)n.len_ms, (unsigned)n.pos_ms, n.track.title, n.track.artist, n.track.album, hp);
     if (!strcmp(buf, last)) return;
     FILE *f = fopen(NOW_FILE ".new", "we");
     if (!f) return;
@@ -858,6 +1005,7 @@ void bt_poll(lv_timer_t *t)
     static unsigned seen;
     static int lost_shown;
     if (!g_eng) return;
+    pods_poll();
     if (out_router_on_bt()) {                          /* the link stopped taking audio: say why it paused */
         eng_status_t st;
         engine_status(g_eng, &st);
@@ -886,6 +1034,8 @@ void bt_poll(lv_timer_t *t)
         route_apply(0);                                 /* the H2's own output goes quiet */
         ui_set_output(name);
         ui_toast(name, 2000);
+        snprintf(PD.name, sizeof PD.name, "%s", name);   /* (AirPods: their battery follows, in a moment) */
+        PD.toast_until = clock_ms32() + 10000;
         fprintf(stderr, "bluetooth: playing to %s (%s)\n", name, pcm);
     } else if (!have && g_bt_routed[0]) {              /* gone */
         g_bt_routed[0] = '\0';

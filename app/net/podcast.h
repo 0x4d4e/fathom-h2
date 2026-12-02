@@ -74,6 +74,15 @@ typedef struct {
  * left as they are), and up to max episodes (those with an audio file),
  * newest first. Returns how many, or -1 if it isn't a podcast feed. */
 int pod_parse_feed(const char *xml, size_t len, pod_show_t *show, pod_episode_t *eps, int max);
+/* What a feed at feed_url names for the H2 to fetch by itself, its cover and
+ * its episodes' chapters, kept only on a host out on the internet: a feed on
+ * the internet (anyone's) can't send the H2 to a router or a NAS at home. A
+ * feed on the home network itself (or a home server's dynamic-DNS name) keeps
+ * them all: a podcast served from one's own NAS has its pictures there too.
+ * Episodes' audio is left as it is, whatever the feed: some people host their
+ * episodes at home behind a feed published elsewhere, and an episode is
+ * downloaded only from a show its owner subscribed to. */
+void pod_feed_reach(const char *feed_url, pod_show_t *show, pod_episode_t *eps, int n);
 /* Whether a feed arrived whole: it ends with its root's closing tag (</rss>,
  * </feed>, </rdf:RDF>). One cut off (the Wi-Fi gone mid-transfer) would read
  * as a feed with fewer episodes. */

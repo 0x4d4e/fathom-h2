@@ -1,0 +1,50 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Pocket Light's header: a band of light grey with the screen's name, what
+; plays at the left of the battery, and the battery as a cell. The name ends
+; before the icons (centred in a fixed width, "Playing · 15/2372" ran under
+; them on the H2: a queue of thousands, five icons).
+[layout]
+format = 1
+
+[screen]
+bg = surface
+image = header.png
+
+[text title]
+x = 12
+y = 0
+h = 27
+valign = caps
+text = {screen}
+font = head
+color = text
+overflow = scroll
+ends_before = status
+
+[icons status]
+right = 40
+y = 4
+gap = 5
+
+[box cell]
+right = 8
+y = 8
+w = 26
+h = 12
+border = 1
+border_color = text_muted
+radius = 2
+
+[progress charge]
+right = 10
+y = 10
+w = 22
+h = 8
+source = battery
+style = bar
+radius = 0
+color = text_muted
+color.charging = signal
+bg = bg
+marker = no

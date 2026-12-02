@@ -97,6 +97,15 @@ const char *list_sql(lib_view_t view, int64_t parent, int64_t *cut)
         }
         break;
     }
+    case LIB_FAV_ALBUMS:
+        sql = "SELECT a.id FROM favs f JOIN albums a ON a.key=f.key WHERE f.kind=1 ORDER BY a.sort, a.year";
+        break;
+    case LIB_FAV_ARTISTS:
+        sql = "SELECT a.id FROM favs f JOIN artists a ON a.key=f.key WHERE f.kind=2 ORDER BY a.sort";
+        break;
+    case LIB_FAV_PLAYLISTS:
+        sql = "SELECT p.id FROM favs f JOIN playlists p ON p.path=f.key WHERE f.kind=3 ORDER BY p.sort";
+        break;
     case LIB_FOLDER:   /* the subfolders (as -id), then the songs; 0: the top folder's */
         sql = "SELECT x FROM (SELECT -id AS x, 0 AS k, sort AS o FROM folders WHERE parent=?1"
               " UNION ALL SELECT id, 1, path FROM tracks WHERE folder_id=?1) ORDER BY k, o";
@@ -181,6 +190,117 @@ int library_artist_tracks(library_t *lib, int64_t artist_id, int credited, lib_l
     }
     library_list_free(&albums);
     out->view = credited ? LIB_CREDIT_TRACKS : LIB_ALBUM_TRACKS;
+    return out->n;
+}
+
+/* What a statement gives, bound and run again for each `ids` (?1), after what out has */
+static void append_each(sqlite3_stmt *s, const int64_t *ids, int n, int64_t two, lib_list_t *out, int *cap)
+{
+    for (int i = 0; s && i < n; i++) {
+        sqlite3_reset(s);
+        sqlite3_bind_int64(s, 1, ids[i]);
+        if (two) sqlite3_bind_int64(s, 2, two);
+        while (sqlite3_step(s) == SQLITE_ROW) {
+            int64_t *ni = vec_room(out->ids, out->n, &cap[0], 256, sizeof *ni);
+            if (!ni) return;
+            out->ids = ni;
+            out->ids[out->n++] = sqlite3_column_int64(s, 0);
+        }
+    }
+}
+
+static int cmp_i64(const void *a, const void *b)
+{
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Each id once, the first time it comes, in the order they came. */
+static void keep_first(lib_list_t *l)
+{
+    if (l->n < 2) return;
+    int64_t *sorted = malloc((size_t)l->n * sizeof *sorted);
+    unsigned char *seen = calloc((size_t)l->n, 1);
+    if (!sorted || !seen) { free(sorted); free(seen); return; }
+    memcpy(sorted, l->ids, (size_t)l->n * sizeof *sorted);
+    qsort(sorted, (size_t)l->n, sizeof *sorted, cmp_i64);
+    int w = 0;
+    for (int i = 0; i < l->n; i++) {
+        int lo = 0, hi = l->n;                   /* the first of its kind in sorted */
+        while (lo < hi) { int m = (lo + hi) / 2; if (sorted[m] < l->ids[i]) lo = m + 1; else hi = m; }
+        if (seen[lo]) continue;
+        seen[lo] = 1;
+        l->ids[w++] = l->ids[i];
+    }
+    l->n = w;
+    free(sorted);
+    free(seen);
+}
+
+/* Every song of one kind of favourite: the songs as Favourites > Songs lists
+ * them; the albums', the artists' (album by album) and the playlists' in their
+ * lists' order; each song once. */
+static int fav_tracks(library_t *lib, lib_view_t view, lib_list_t *out)
+{
+    lib_list_t favs;
+    if (library_list(lib, view, 0, &favs) < 0) return -1;
+    if (view == LIB_FAVOURITES) {
+        *out = favs;
+        out->view = LIB_ALBUM_TRACKS;
+        return out->n;
+    }
+    int cap = 0;
+    for (int i = 0; i < favs.n; i++) {
+        lib_list_t t = {0};
+        int r = view == LIB_FAV_ALBUMS ? library_list(lib, LIB_ALBUM_TRACKS, favs.ids[i], &t)
+              : view == LIB_FAV_ARTISTS ? library_artist_tracks(lib, favs.ids[i], 1, &t)
+                                        : library_list(lib, LIB_PLAYLIST_TRACKS, favs.ids[i], &t);
+        for (int j = 0; r > 0 && j < t.n; j++) {
+            int64_t *ni = vec_room(out->ids, out->n, &cap, 256, sizeof *ni);
+            if (!ni) break;
+            out->ids = ni;
+            out->ids[out->n++] = t.ids[j];
+        }
+        library_list_free(&t);
+    }
+    library_list_free(&favs);
+    keep_first(out);
+    return out->n;
+}
+
+int library_group_tracks(library_t *lib, lib_view_t view, int64_t id, lib_list_t *out)
+{
+    memset(out, 0, sizeof *out);
+    out->view = LIB_ALBUM_TRACKS;
+    int cap = 0;
+    if (view == LIB_FAVOURITES || view == LIB_FAV_ALBUMS || view == LIB_FAV_ARTISTS || view == LIB_FAV_PLAYLISTS)
+        return fav_tracks(lib, view, out);
+    if (view == LIB_FOLDER) {
+        /* the folder and those in it, in their paths' order; each one's songs by path, as it lists them */
+        if (id == 0) id = db_int(lib->db, "SELECT id FROM folders WHERE parent=0 ORDER BY length(path) LIMIT 1", 0, 0);
+        sqlite3_stmt *f = prep(lib->db, "WITH RECURSIVE f(id) AS (SELECT ?1 UNION SELECT d.id FROM folders d JOIN f ON d.parent=f.id)"
+                                        " SELECT f.id FROM f JOIN folders d ON d.id=f.id ORDER BY d.path");
+        lib_list_t dirs = {0};
+        int dcap = 0;
+        if (f) append_each(f, &id, 1, 0, &dirs, &dcap);
+        sqlite3_finalize(f);
+        sqlite3_stmt *t = prep(lib->db, "SELECT id FROM tracks WHERE folder_id=?1 ORDER BY path");
+        append_each(t, dirs.ids, dirs.n, 0, out, &cap);
+        sqlite3_finalize(t);
+        library_list_free(&dirs);
+        return out->n;
+    }
+    /* a genre's, a composer's, a year's: album by album, as their lists have the albums */
+    lib_view_t of = view == LIB_GENRES ? LIB_GENRE_ALBUMS : view == LIB_COMPOSERS ? LIB_COMPOSER_ALBUMS : LIB_YEAR_ALBUMS;
+    if (view != LIB_GENRES && view != LIB_COMPOSERS && view != LIB_YEARS) return -1;
+    lib_list_t albums;
+    if (library_list(lib, of, id, &albums) < 0) return -1;
+    sqlite3_stmt *t = prep(lib->db, view == LIB_GENRES ? "SELECT id FROM tracks WHERE album_id=?1 AND genre_id=?2 ORDER BY disc, track, path"
+                                    : view == LIB_COMPOSERS ? "SELECT id FROM tracks WHERE album_id=?1 AND composer_id=?2 ORDER BY disc, track, path"
+                                                            : "SELECT id FROM tracks WHERE album_id=?1 ORDER BY disc, track, path");
+    append_each(t, albums.ids, albums.n, view == LIB_YEARS ? 0 : id, out, &cap);
+    sqlite3_finalize(t);
+    library_list_free(&albums);
     return out->n;
 }
 
@@ -298,14 +418,14 @@ int library_row(library_t *lib, lib_view_t view, int64_t id,
 {
     if (view == LIB_FOLDER && id >= 0) view = LIB_SONGS;      /* a song in a folder */
     sqlite3_stmt *s = view == LIB_ALBUM_ARTISTS ? lib->row_artist
-                    : view == LIB_ARTISTS ? lib->row_credited
+                    : (view == LIB_ARTISTS || view == LIB_FAV_ARTISTS) ? lib->row_credited
                     : view == LIB_GENRES ? lib->row_genre
                     : view == LIB_COMPOSERS ? lib->row_composer
                     : view == LIB_YEARS ? lib->row_year
                     : view == LIB_FOLDER ? lib->row_folder
                     : (view == LIB_ALBUM_TRACKS || view == LIB_SONGS || view == LIB_CREDIT_TRACKS ||
                        view == LIB_COMPOSER_TRACKS) ? lib->row_track
-                    : view == LIB_PLAYLISTS ? lib->row_playlist
+                    : (view == LIB_PLAYLISTS || view == LIB_FAV_PLAYLISTS) ? lib->row_playlist
                     : view == LIB_MOST_PLAYED ? lib->row_plays
                     : (view == LIB_PLAYLIST_TRACKS || view == LIB_FAVOURITES || view == LIB_RECENT_PLAYED ||
                        view == LIB_SMART) ? lib->row_pl_track
@@ -320,13 +440,13 @@ int library_row(library_t *lib, lib_view_t view, int64_t id,
                      view == LIB_FAVOURITES || view == LIB_RECENT_PLAYED || view == LIB_MOST_PLAYED ||
                      view == LIB_COMPOSER_TRACKS || view == LIB_SMART;
     if (view == LIB_ARTISTS || view == LIB_ALBUM_ARTISTS || view == LIB_PLAYLISTS || view == LIB_GENRES ||
-        view == LIB_COMPOSERS || view == LIB_YEARS)
-        snprintf(meta, meta_cap, "%d", v);                                                   /* a count */
-    else if (view == LIB_FOLDER || view == LIB_MOST_PLAYED) {                               /* (the UI's words) */
+        view == LIB_COMPOSERS || view == LIB_YEARS || view == LIB_FOLDER || view == LIB_FAV_ARTISTS ||
+        view == LIB_FAV_PLAYLISTS)
+        snprintf(meta, meta_cap, "%d", v);                                                   /* a count (a folder's: its songs) */
+    else if (view == LIB_MOST_PLAYED) {                                                     /* (the UI's words) */
         char n[16];
         snprintf(n, sizeof n, "%d", v);
-        if (view == LIB_FOLDER) tr_fill(meta, meta_cap, v == 1 ? "1 song" : "%s songs", n, NULL);
-        else tr_fill(meta, meta_cap, v == 1 ? "1 play" : "%s plays", n, NULL);
+        tr_fill(meta, meta_cap, v == 1 ? "1 play" : "%s plays", n, NULL);
     }
     else if (track_list) snprintf(meta, meta_cap, "%d:%02d", v / 60000, (v / 1000) % 60);   /* length */
     else if (library_row_shows_artist(view) && !lib->no_album_artists && sqlite3_column_text(s, 2) &&
@@ -427,10 +547,12 @@ static void shuf_row(sqlite3_stmt *s, shuf_track_t *t)
     t->id = (uint32_t)sqlite3_column_int64(s, 0);
     t->artist = (uint32_t)sqlite3_column_int64(s, 1);
     t->album = (uint32_t)sqlite3_column_int64(s, 2);
-    t->disc = (uint16_t)sqlite3_column_int(s, 3);
+    int disc = sqlite3_column_int(s, 3);
+    t->disc = (uint8_t)(disc < 0 ? 0 : disc > 255 ? 255 : disc);
     t->track = (uint16_t)sqlite3_column_int(s, 4);
     t->duration_ms = (uint32_t)sqlite3_column_int64(s, 5);
-    t->last_played = sqlite3_column_int64(s, 6);
+    int64_t lp = sqlite3_column_int64(s, 6);
+    t->last_played = (uint32_t)(lp < 0 ? 0 : lp > UINT32_MAX ? UINT32_MAX : lp);
     t->play_count = (uint16_t)sqlite3_column_int(s, 7);
     t->skip_count = (uint16_t)sqlite3_column_int(s, 8);
     const char *g = (const char *)sqlite3_column_text(s, 9);
@@ -525,6 +647,49 @@ void library_set_favourite(library_t *lib, int64_t id, int on)
 int library_favourite(library_t *lib, int64_t id)
 {
     return (int)get_int_col(lib, "SELECT favourite FROM tracks WHERE id=?1", id);
+}
+
+/* The key a favourite of `kind` is kept by (an album's or artist's key, a playlist's path), or -1 */
+static int fav_key(library_t *lib, lib_fav_t kind, int64_t id, char *key, size_t cap)
+{
+    const char *sql = kind == LIB_FAV_ALBUM ? "SELECT key FROM albums WHERE id=?1"
+                    : kind == LIB_FAV_ARTIST ? "SELECT key FROM artists WHERE id=?1"
+                    : kind == LIB_FAV_PLAYLIST ? "SELECT path FROM playlists WHERE id=?1" : NULL;
+    sqlite3_stmt *q = sql ? prep(lib->db, sql) : NULL;
+    key[0] = '\0';
+    if (!q) return -1;
+    sqlite3_bind_int64(q, 1, id);
+    if (sqlite3_step(q) == SQLITE_ROW) copy_col(q, 0, key, cap);
+    sqlite3_finalize(q);
+    return key[0] ? 0 : -1;
+}
+
+int library_set_fav(library_t *lib, lib_fav_t kind, int64_t id, int on)
+{
+    char key[1200];
+    if (fav_key(lib, kind, id, key, sizeof key)) return -1;
+    sqlite3_stmt *u = prep(lib->db, on ? "INSERT OR IGNORE INTO favs(kind, key, added) VALUES(?1, ?2, ?3)"
+                                       : "DELETE FROM favs WHERE kind=?1 AND key=?2");
+    if (!u) return -1;
+    sqlite3_bind_int(u, 1, (int)kind);
+    sqlite3_bind_text(u, 2, key, -1, SQLITE_STATIC);
+    if (on) sqlite3_bind_int64(u, 3, (int64_t)time(NULL));
+    int rc = sqlite3_step(u);
+    sqlite3_finalize(u);
+    return rc == SQLITE_DONE ? 0 : -1;
+}
+
+int library_fav(library_t *lib, lib_fav_t kind, int64_t id)
+{
+    char key[1200];
+    if (fav_key(lib, kind, id, key, sizeof key)) return 0;
+    sqlite3_stmt *q = prep(lib->db, "SELECT 1 FROM favs WHERE kind=?1 AND key=?2");
+    if (!q) return 0;
+    sqlite3_bind_int(q, 1, (int)kind);
+    sqlite3_bind_text(q, 2, key, -1, SQLITE_STATIC);
+    int on = sqlite3_step(q) == SQLITE_ROW;
+    sqlite3_finalize(q);
+    return on;
 }
 
 void library_set_resume(library_t *lib, int64_t id, uint32_t ms)

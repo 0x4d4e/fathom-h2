@@ -1,0 +1,46 @@
+From: Fathom
+Subject: [PATCH] label: scroll in steps of 2 px
+
+A label's scroll (LV_LABEL_LONG_SCROLL) moved its text 1 px at a time, about
+40 times a second at LVGL's speed: each a redraw. On the H2 every redraw is a
+whole frame sent to the panel (its driver, x1000-slcd, sends one a DIRTYFB),
+and a long title in a theme's large font took a fifth of the processor while
+it scrolled. In steps of 2 px, at the same speed: half the frames.
+
+diff --git a/src/widgets/label/lv_label.c b/src/widgets/label/lv_label.c
+index ae071125..1591dc28 100644
+--- a/src/widgets/label/lv_label.c
++++ b/src/widgets/label/lv_label.c
+@@ -55,6 +55,7 @@ static char * lv_label_get_dot_tmp(lv_obj_t * label);
+ static void lv_label_dot_tmp_free(lv_obj_t * label);
+ static void set_ofs_x_anim(void * obj, int32_t v);
+ static void set_ofs_y_anim(void * obj, int32_t v);
++static int32_t scroll_path(const lv_anim_t * a);
+ static size_t get_text_length(const char * text);
+ static void copy_text_to_label(lv_label_t * label, const char * text);
+ static lv_text_flag_t get_label_flags(lv_label_t * label);
+@@ -954,6 +955,7 @@ static void lv_label_refr_text(lv_obj_t * obj)
+ 
+             lv_anim_set_values(&a, start, end);
+             lv_anim_set_exec_cb(&a, set_ofs_x_anim);
++            lv_anim_set_path_cb(&a, scroll_path);
+ 
+             lv_anim_t * anim_cur = lv_anim_get(obj, set_ofs_x_anim);
+             int32_t act_time = 0;
+@@ -1262,6 +1264,16 @@ static void lv_label_dot_tmp_free(lv_obj_t * obj)
+     label->dot.tmp_ptr   = NULL;
+ }
+ 
++/*Fathom: the scroll goes in steps of 2 px, at the same speed. Each step is a
++ *redraw, and on the H2 every redraw is a whole frame sent to the panel: in
++ *steps of 1 px a long title took a fifth of the processor while it scrolled.*/
++static int32_t scroll_path(const lv_anim_t * a)
++{
++    if(a->act_time >= a->duration) return a->end_value;
++    int32_t v = lv_anim_path_linear(a);
++    return a->start_value + (v - a->start_value) / 2 * 2;
++}
++
+ static void set_ofs_x_anim(void * obj, int32_t v)
+ {
+     lv_label_t * label = (lv_label_t *)obj;

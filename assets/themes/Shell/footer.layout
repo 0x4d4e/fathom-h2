@@ -1,0 +1,88 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Shell's footer: two status lines under every list, as a terminal music
+; player has them: the song, and a bar of # for how far it has got.
+[layout]
+format = 1
+
+[screen]
+height = 40
+bg = bg
+
+[box status]
+x = 0
+y = 0
+w = 320
+h = 20
+bg = #35324A
+when = active
+
+[text song]
+x = 0
+y = 0
+w = 272
+h = 20
+text = > {title} - {artist}
+text.paused = | {title} - {artist}
+font = 20
+color = #E8E3F7
+when = active
+
+[text time]
+right = 4
+y = 0
+h = 20
+text = {position}
+font = 20
+color = #E8E3F7
+color.paused = warning
+when = active
+
+[text idle]
+x = 0
+y = 0
+h = 20
+text = > nothing playing
+font = 20
+color = text_muted
+when = !active
+
+[text open]
+x = 0
+y = 20
+h = 20
+text = [
+font = 20
+color = text_muted
+when = active, !radio
+
+[progress bar]
+x = 8
+y = 20
+w = 304
+h = 20
+style = text
+chars = #.
+font = 20
+color = signal
+color.paused = warning
+bg = #4A4760
+when = active, !radio
+
+[text close]
+x = 312
+y = 20
+h = 20
+text = ]
+font = 20
+color = text_muted
+when = active, !radio
+
+[text live]
+x = 0
+y = 20
+h = 20
+text = [{state}]
+font = 20
+color = signal
+when = radio

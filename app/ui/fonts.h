@@ -17,8 +17,12 @@
 
 #include "lvgl.h"
 
-/* `ttf` must stay valid for the font's lifetime. `fallback` may be NULL. */
-lv_font_t *ui_font_ttf(const void *ttf, size_t len, int px, const lv_font_t *fallback);
+/* `ttf` must stay valid for the font's lifetime. `fallback` may be NULL.
+ * cache: how many glyphs (metrics and pictures) the font keeps drawn, at
+ * least 1; a glyph not kept is drawn again when next asked for. */
+lv_font_t *ui_font_ttf(const void *ttf, size_t len, int px, const lv_font_t *fallback, int cache);
+/* A font ui_font_ttf made, given back (its glyph caches with it); nothing may draw with it any more. */
+void ui_font_ttf_free(const lv_font_t *font);
 
 /* Character packs (ui/glyphpack.h): the characters no built-in font has, drawn
  * beforehand. ui_packs_dir: the folder whose glyphs-*.bin are used (NULL:

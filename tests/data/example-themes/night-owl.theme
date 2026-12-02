@@ -1,0 +1,17 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; An example contributed theme: copy it to fathom/themes/ on the card and edit.
+[theme]
+name    = Night Owl
+author  = Example
+licence = GPL-3.0-or-later
+format  = 1
+base    = dark
+
+[color]
+bg          = #0B1622
+surface     = #1B2B3D
+text        = #EAF2FA
+text_muted  = #A9BBCD
+select_bg   = #F2C46D
+select_fg   = #1A1300
+signal      = #7FD8BE

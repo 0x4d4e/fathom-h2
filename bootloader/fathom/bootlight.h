@@ -13,8 +13,9 @@ int fathom_boot_level_pwm(int level);
 /* The level from /fathom/settings.ini (has_card: the card is there to read),
  * out of 255: read before the logo lights up. */
 int fathom_boot_light_level(int has_card);
-/* The backlight at that value, at the period Linux uses (20 us, 50 kHz):
- * right after the logo's backlight_init(), which lights it at full. */
+/* The backlight at that value, at a 20 us period (50 kHz; Linux carries the
+ * level over to its own period, 5 us): right after the logo's
+ * backlight_init(), which lights it at full. */
 void fathom_boot_light(int pwm);
 #endif
 

@@ -29,7 +29,10 @@ fi
 
 docker volume create "$volume" >/dev/null
 # The cache volume is created root-owned; hand it to the build user once.
-docker run --rm -v "$volume":/cache -u 0 "$image" sh -c "mkdir -p /cache/dl /cache/ccache && chown -R $(id -u):$(id -g) /cache"
+# (Only when it isn't already: walking a full cache took minutes beside other builds.)
+docker run --rm -v "$volume":/cache -u 0 "$image" sh -c "mkdir -p /cache/dl /cache/ccache && \
+    [ \"\$(stat -c %u:%g /cache /cache/dl /cache/ccache | sort -u)\" = $(id -u):$(id -g) ] || \
+    chown -R $(id -u):$(id -g) /cache"
 
 tty_flag=""
 [ -t 0 ] && tty_flag="-it"

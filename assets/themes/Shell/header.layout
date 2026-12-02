@@ -1,0 +1,39 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Shell's header: a prompt, h2:~/Albums$ _, and the battery.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[text host]
+x = 8
+y = 0
+h = 28
+valign = middle
+text = h2:
+font = 20
+color = artist
+
+[text path]
+x = 32
+y = 0
+h = 28
+valign = middle
+text = ~/{place}$ _
+font = 20
+color = select_bg
+overflow = clip
+ends_before = battery
+
+[text battery]
+right = 8
+y = 0
+h = 28
+valign = middle
+text = bat {battery}
+font = 20
+color = text_muted
+color.charging = signal
+color.low_battery = danger

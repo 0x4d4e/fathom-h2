@@ -806,13 +806,25 @@ static decoder_t *decoder_open_any(const char *path, audio_format_t *fmt, const 
     return d;
 }
 
-int decoder_continue(decoder_t *d, const char *path, audio_format_t *fmt)
+/* `path` is the part of d's file that starts where d is now: its start and
+ * end in *cs, *ce. */
+static int continues(const decoder_t *d, const char *path, uint32_t *cs, uint32_t *ce)
 {
     char file[1024];
+    return d->part && d->file && cue_part_parse(path, file, sizeof file, cs, ce) > 0 && !strcmp(file, d->file) &&
+           (uint64_t)*cs * d->fmt.rate / CUE_FPS == d->at;
+}
+
+int decoder_continues(const decoder_t *d, const char *path)
+{
     uint32_t cs, ce;
-    if (!d->part || !d->file || cue_part_parse(path, file, sizeof file, &cs, &ce) <= 0 || strcmp(file, d->file) ||
-        (uint64_t)cs * d->fmt.rate / CUE_FPS != d->at || part_set(d, cs, ce))
-        return -1;
+    return d && continues(d, path, &cs, &ce);
+}
+
+int decoder_continue(decoder_t *d, const char *path, audio_format_t *fmt)
+{
+    uint32_t cs, ce;
+    if (!continues(d, path, &cs, &ce) || part_set(d, cs, ce)) return -1;
     if (fmt) *fmt = told(d);
     return 0;
 }
@@ -865,8 +877,12 @@ long decoder_read(decoder_t *d, int32_t *out, long max_frames)
     return n;
 }
 
+static int g_test_seek_delay_ms;
+void decoder_test_seek_delay(int ms) { g_test_seek_delay_ms = ms; }
+
 int decoder_seek(decoder_t *d, uint64_t frame)
 {
+    if (g_test_seek_delay_ms) usleep((useconds_t)g_test_seek_delay_ms * 1000);   /* (a test's slow seek) */
     uint64_t at = d->part_start + frame;
     if (d->part_end && at >= d->part_end) at = d->part_end - 1;
     if (raw_seek(d, at)) return -1;

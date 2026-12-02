@@ -16,9 +16,10 @@
  * the UI thread mid-write. Only the engine's side (write, open, close, drain)
  * closes the stream; a failed command from elsewhere marks it broken and the
  * next write reopens it, except a pause, which closes it under the lock each
- * write() holds. A write never waits while paused, so the engine's thread stays
- * free for the next command (a skip while paused). A flush makes a write in
- * progress drop the rest of its (old) audio. */
+ * write() holds (as does a command asked while another waits for its
+ * answer: a stop during the end's Drain). A write never waits while paused,
+ * so the engine's thread stays free for the next command (a skip while
+ * paused). A flush makes a write in progress drop the rest of its (old) audio. */
 #define _GNU_SOURCE   /* pipe2 */
 #include "audio/out_bt.h"
 #include "audio/btconv.h"
@@ -57,11 +58,13 @@ typedef struct {
     char pcm[200];            /* D-Bus path of the playback PCM; "" = none */
     char codec[24];
     unsigned link_rate;       /* what the link was last set to */
+    int link_stale;           /* a stream failed since: the link is asked again (a restarted stack) */
     audio_format_t fmt;
     btconv_t *conv;
     int fd;                   /* the PCM's FIFO */
     int ctrl;                 /* its control socket */
-    pthread_mutex_t mu;       /* the control socket: one command at a time; closing */
+    pthread_mutex_t mu;       /* the stream's descriptors: sending a command; closing */
+    int cmd_busy;             /* (under mu) a command waits for its answer (pcm_ctrl) */
     volatile int paused;      /* bluez-alsa told to pause */
     volatile int broken;      /* a command failed: the engine's side reopens */
     volatile unsigned gen;    /* flushes so far */
@@ -71,7 +74,7 @@ typedef struct {
     eq_profile_t eq_prof;     /* the EQ, run after the conversion at the link's rate (engine thread) */
     int eq_on;
     eq_t *eq;
-    unsigned eq_seen;         /* the flush count its filters were last reset at */
+    unsigned reset_seen;      /* the flush count the converter's and the EQ's filters were last reset at */
     uint32_t start_until;     /* a stream starting (open, resume, skip): START_MS patience until then */
     long lost;                /* a stall closed the stream: what was queued then (frames at the
                                * track's rate), reported as the delay until the next one, so the
@@ -146,35 +149,66 @@ static void link_info(out_bt_t *o)
     else if ((c = strstr(info, "Codec: "))) sscanf(c + 7, "%23[^ :\n]", o->codec);
     const char *r = strstr(info, "Sampling: ");
     if (r) o->link_rate = (unsigned)strtoul(r + 10, NULL, 10);
+    o->link_stale = 0;
 }
 
-/* Closing both ends the stream: bluez-alsa releases the PCM. */
-static void pcm_close(out_bt_t *o)
+/* Called with mu held. Closing both ends the stream: bluez-alsa releases the
+ * PCM. The control socket is shut down first: a command waiting for its
+ * answer on a copy of it (pcm_ctrl) wakes at once. */
+static void stream_end(out_bt_t *o)
 {
-    pthread_mutex_lock(&o->mu);
+    if (o->ctrl >= 0) shutdown(o->ctrl, SHUT_RDWR);
     if (o->fd >= 0) close(o->fd);
     if (o->ctrl >= 0) close(o->ctrl);
     o->fd = o->ctrl = -1;
+}
+
+static void pcm_close(out_bt_t *o)
+{
+    pthread_mutex_lock(&o->mu);
+    stream_end(o);
     o->broken = 0;
     o->kept_len = o->kept_off = 0;             /* (only the engine's side closes) */
     pthread_mutex_unlock(&o->mu);
 }
 
-/* A control command (Drop, Drain): 0 when bluez-alsa says OK,
- * 1 when there's no stream to command, -1 when it failed. */
+/* A control command (Drop, Drain): 0 when bluez-alsa says OK (or the stream
+ * was ended instead, see below), 1 when there's no stream to command, -1 when
+ * it failed. Sent under the lock; its answer waited for without it, on a copy
+ * of the socket: a Drain takes as long as what's queued and bluez-alsa's
+ * 200 ms after, and a pause or a stop meanwhile (the interface's thread, the
+ * engine's lock held) waited for all of it, up to 3 s. bluez-alsa takes one
+ * command at a time: one asked while another waits (a stop during the
+ * Drain at the end) ends the stream instead, which drops what's queued as
+ * Drop would and wakes the first; the engine's side opens a new stream at
+ * its next write. */
 static int pcm_ctrl(out_bt_t *o, const char *cmd, int timeout_ms)
 {
     pthread_mutex_lock(&o->mu);
-    int rv = 1;
-    if (o->ctrl >= 0) {
-        rv = -1;
-        char rep[32];
-        struct pollfd pf = {.fd = o->ctrl, .events = POLLIN};
-        while (recv(o->ctrl, rep, sizeof rep, MSG_DONTWAIT) > 0) {}   /* a late reply */
-        if (send(o->ctrl, cmd, strlen(cmd), MSG_NOSIGNAL) > 0 && poll(&pf, 1, timeout_ms) == 1 &&
-            read(o->ctrl, rep, sizeof rep) >= 2 && !strncmp(rep, "OK", 2))
-            rv = 0;
+    if (o->ctrl < 0) {
+        pthread_mutex_unlock(&o->mu);
+        return 1;
     }
+    if (o->cmd_busy) {
+        stream_end(o);
+        pthread_mutex_unlock(&o->mu);
+        return 0;
+    }
+    char rep[32];
+    while (recv(o->ctrl, rep, sizeof rep, MSG_DONTWAIT) > 0) {}   /* a late reply */
+    int c = fcntl(o->ctrl, F_DUPFD_CLOEXEC, 0);
+    if (c < 0 || send(o->ctrl, cmd, strlen(cmd), MSG_NOSIGNAL) <= 0) {
+        pthread_mutex_unlock(&o->mu);
+        if (c >= 0) close(c);
+        return -1;
+    }
+    o->cmd_busy = 1;
+    pthread_mutex_unlock(&o->mu);
+    struct pollfd pf = {.fd = c, .events = POLLIN};
+    int rv = poll(&pf, 1, timeout_ms) == 1 && read(c, rep, sizeof rep) >= 2 && !strncmp(rep, "OK", 2) ? 0 : -1;
+    close(c);
+    pthread_mutex_lock(&o->mu);
+    o->cmd_busy = 0;
     pthread_mutex_unlock(&o->mu);
     return rv;
 }
@@ -216,6 +250,7 @@ static int pcm_open(out_bt_t *o)
         if (fds[0] >= 0) close(fds[0]);
         if (fds[1] >= 0) close(fds[1]);
         fprintf(stderr, "bt: couldn't open the link's PCM\n");
+        o->link_stale = 1;
         return -1;
     }
     fcntl(fds[0], F_SETFL, O_NONBLOCK);        /* bt_write waits with a limit, never for ever */
@@ -237,6 +272,7 @@ static int pcm_open(out_bt_t *o)
 static void pcm_must(out_bt_t *o, const char *cmd, int timeout_ms)
 {
     if (o->ctrl < 0 || pcm_ctrl(o, cmd, timeout_ms) >= 0) return;
+    if (o->ctrl < 0) return;                   /* (ended meanwhile: a pause, a stop) */
     fprintf(stderr, "bt: %s didn't work: the stream starts again\n", cmd);
     o->broken = 1;
 }
@@ -249,11 +285,22 @@ static int bt_open(void *ctx, const audio_format_t *fmt)
         fprintf(stderr, "bt: can't play %u Hz over Bluetooth\n", fmt->rate);
         return -1;
     }
-    link_info(o);                              /* every time: a restarted stack reuses the path */
+    /* The link asked about (bluealsa-cli: a program started, 0.3 to 0.4 s on the H2)
+     * once per headphones, and again after a stream failed (a restarted stack
+     * reuses the path, and ends the stream first). Not at every open with no
+     * stream (after a pause, every track of another format asked it again), nor
+     * with one open (a track of another format, mid-queue): the link is as it
+     * was, and the engine's lock, held here, kept the UI waiting that long (the
+     * owner's report: Shuffle all jerked on a 24/96 song over Bluetooth; timed:
+     * "following the player" 295 and 411 ms in the slide). */
+    uint32_t t0 = clock_ms32();
+    if (!o->codec[0] || !o->link_rate || o->link_stale) link_info(o);
     if (!o->link_rate) o->link_rate = 44100;
     btconv_destroy(o->conv);
     o->conv = btconv_create(fmt->rate, fmt->channels, o->link_rate);
     if (!o->conv) return -1;
+    uint32_t took = clock_ms32() - t0;
+    if (took > 50) fprintf(stderr, "bt: opening for %u Hz took %u ms\n", fmt->rate, took);
     if (o->eq_on && (!o->eq || eq_rate(o->eq) != o->link_rate)) {   /* the EQ at the link's rate */
         eq_destroy(o->eq);
         o->eq = eq_create(&o->eq_prof, o->link_rate, 2);
@@ -344,7 +391,11 @@ static long bt_write(void *ctx, const int32_t *frames, long n)
     if (o->fd < 0 && pcm_open(o)) return -1;
     unsigned gen = o->gen;
     if (o->kept_gen != gen) o->kept_len = o->kept_off = 0;   /* kept before a flush: old */
-    if (o->eq_seen != gen) { eq_reset(o->eq); o->eq_seen = gen; }   /* and the EQ's history */
+    if (o->reset_seen != gen) {                /* and the filters' history: here, not in bt_flush, */
+        btconv_reset(o->conv);                 /* which can come from another thread mid-write */
+        eq_reset(o->eq);
+        o->reset_seen = gen;
+    }
     o->kept_gen = gen;
     long need = btconv_max_out(o->conv, n);
     if (need > o->cap) {
@@ -359,6 +410,7 @@ static long bt_write(void *ctx, const int32_t *frames, long n)
         long q = bt_delay(o);                  /* what the headphones never got goes with the stream */
         pcm_close(o);
         o->lost = q;
+        o->link_stale = 1;
         return -1;
     }
     return n;
@@ -387,7 +439,6 @@ static void bt_flush(void *ctx)
     o->start_until = clock_ms32() + START_MS;
     o->lost = 0;
     pcm_must(o, "Drop", 500);                  /* what's queued goes; the stream stays */
-    if (o->conv) btconv_reset(o->conv);
 }
 
 /* Paused, the stream ends: bluez-alsa releases the transport (the headphones
@@ -407,16 +458,19 @@ static void bt_pause(void *ctx, int on)
     o->paused = 1;
     o->lost = 0;
     o->gen++;                                  /* what the engine's side kept is dropped */
-    if (o->fd >= 0) close(o->fd);
-    if (o->ctrl >= 0) close(o->ctrl);
-    o->fd = o->ctrl = -1;
+    stream_end(o);
     pthread_mutex_unlock(&o->mu);
 }
 
+/* The pause goes with the stream: the engine pauses an output it opens while
+ * it is paused itself. (Kept, a close while paused (the headphones gone, the
+ * music moved to the H2) left the next open with no stream and every write
+ * taken at once, sent nowhere: back on them, the track raced to its end.) */
 static void bt_close(void *ctx)
 {
     out_bt_t *o = ctx;
     pcm_close(o);
+    o->paused = 0;
     o->lost = 0;
     btconv_destroy(o->conv);
     o->conv = NULL;
@@ -438,6 +492,21 @@ static int bt_set_eq(void *ctx, const eq_profile_t *p)
     if (o->conv) btconv_set_eq(o->conv, o->eq);
     fprintf(stderr, "bt: EQ %s\n", p ? "on, at the link's rate" : "off");
     return 1;
+}
+
+/* A change of format is only the converter's: the stream and its queue stay
+ * (output.h: open_keeps). */
+static int bt_open_keeps(void *ctx)
+{
+    (void)ctx;
+    return 1;
+}
+
+/* The link is 16-bit (SBC, aptX). */
+static unsigned bt_wire_bits(void *ctx)
+{
+    (void)ctx;
+    return 16;
 }
 
 static void bt_describe(void *ctx, char *out, int cap)
@@ -467,8 +536,9 @@ int out_bt_create(audio_output_t *out, const char *bt_dir)
     if (pthread_mutex_init(&o->mu, &ma)) pthread_mutex_init(&o->mu, NULL);
     pthread_mutexattr_destroy(&ma);
     signal(SIGPIPE, SIG_IGN);                  /* a dropped link is a write error, not a kill */
-    *out = (audio_output_t){bt_open, bt_write, bt_delay, bt_drain, bt_flush, bt_pause,
-                            bt_close, bt_describe, o, bt_set_eq, NULL, NULL, NULL};
+    *out = (audio_output_t){.open = bt_open, .write = bt_write, .delay = bt_delay, .drain = bt_drain, .flush = bt_flush,
+                            .pause = bt_pause, .close = bt_close, .describe = bt_describe, .ctx = o,
+                            .set_eq = bt_set_eq, .open_keeps = bt_open_keeps, .wire_bits = bt_wire_bits};
     return 0;
 }
 

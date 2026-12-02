@@ -1,0 +1,35 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Hifi system's Home: the receiver's row of input buttons, one a row, each with
+; its LED; the selected one pressed in, its LED lit amber.
+[layout]
+format = 1
+
+[screen]
+bg = surface
+
+[list]
+rows = 5
+gap = 4
+margin = 12
+top = 4
+font = body
+value_font = value
+color = #D2D2D2
+value_color = #8A8A8A
+icon_color = #8A8A8A
+mark_color = signal
+selected_color = #FFFFFF
+text_right = 30               ; the words end before each button's LED (and its glow)
+
+[selection]
+style = pill
+bg = surface
+radius = 0
+image = button-lit.png
+
+[image button]
+x = 12
+y = 0
+file = button.png
+when = !selected

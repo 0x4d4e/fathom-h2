@@ -37,6 +37,7 @@
 #include "core/lat.h"
 #include "net/dnscache.h"
 #include "core/fsafe.h"
+#include "core/logtrim.h"
 #include "net/netclock.h"
 #include "net/tls_wrap.h"
 #include "audio/mixer_alsa.h"
@@ -110,6 +111,7 @@ extern int g_powering_off;               /* its message stays on the screen */
 extern uint32_t g_last_input;            /* when a key was last pressed (clock_ms32) */
 void screen_set(int on);
 void screen_activity(void);              /* a key: the screen's timeout starts again */
+void screen_backlight(int on);           /* the backlight alone (the screens before the player is up) */
 int usb_powered(void);                   /* USB power is on the port */
 void queue_save(void);
 #define LOW_BATTERY_UV 3450000
@@ -125,6 +127,8 @@ extern int g_jack_lo;                    /* a line-out plug is in */
 extern int g_usb_card;                   /* the card's number while a USB DAC is the output; -1 */
 extern int g_transport;                  /* Transport mode is on now */
 extern char g_bt_routed[200];            /* the Bluetooth PCM playback went to */
+void bt_routed_addr(char *out, size_t cap);       /* its headphones' address, "" none (output.c) */
+int bt_devices_with_battery(ui_bt_dev_t *out, int max);   /* Settings > Bluetooth's devices (output.c) */
 int on_bt_now(void);                     /* the sound goes to Bluetooth headphones */
 void volume_init(const char *data);
 void volume_step(int dir);
@@ -149,6 +153,7 @@ int hook_eq_get(const char *name, eq_profile_t *p);
 int hook_eq_put(const char *name, const eq_profile_t *p);
 void hook_eq_preview(const eq_profile_t *p);
 int hook_eq_remove(const char *name);
+int hook_eq_rename(const char *from, const char *to);
 
 /* ---- usbmode.c: a computer on the USB port ---- */
 #define USB_DRIVE_EXIT 42                /* the player's exit code that asks for USB drive mode (S90fathom) */
@@ -160,6 +165,7 @@ void usb_drive(void);
 void restart_player(void);
 void usb_dac_mode(void);
 void usb_dac_mode_end(const char *why);
+void usb_dac_leftover(void);
 void usb_dac_mode_poll(lv_timer_t *t);
 void usb_dac_key(int key);
 int take_tmp_file(const char *path, char *out, size_t cap);
@@ -173,6 +179,9 @@ void update_announce(void);
 void auto_update_poll(void);
 void boot_started(void);
 void boot_markers(void);
+void player_started(void);                /* in the main loop: an update's new player is good (fathom/player-new) */
+void player_library_upgrade(int from);    /* library_set_before_upgrade's: noted in that mark */
+void update_parts_clean(void);           /* at a start: the .part files of an update's copy cut short */
 void card_writable_check(void);
 void hook_uninstall_do(int what);
 void uninstall_poll(void);
@@ -193,6 +202,9 @@ int clock_from_https(void);              /* (netclock's fetcher) */
 void before_net(void);                   /* (before every connection, on its thread) */
 int clock_set_by_hand(int64_t t);
 void clock_poll(void);
+/* main.c: the clock's floor kept between stops (DATA/clock-last) */
+void clock_mark(int sync);
+void clock_mark_restore(void);
 
 /* ---- power.c: the battery, powering off, charging mode ---- */
 #define STARTED_MARK "/tmp/fathom-started"
@@ -204,7 +216,7 @@ void poll_battery(lv_timer_t *t);
 void battery_log_poll(void);
 int hook_battery_report(batrep_t *rep, int days);
 void hook_battery_info(char *out, size_t cap);
-void save_state(void);                   /* what a stop or a restart leaves on the card */
+void save_state(int switching_off);      /* what any stop leaves on the card (power.c) */
 void restart_now(void);
 void power_off(const char *why);
 void power_on_reason(char *out, size_t cap);

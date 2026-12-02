@@ -1,4 +1,6 @@
-# The system log (/tmp/messages, i.e. RAM): 64 KB, then one older 64 KB
+# The system log (/tmp/messages, i.e. RAM): 32 KB, then one older 32 KB
 # (/tmp/messages.0), and a line repeated at once is kept only once. Kernel
-# messages aren't copied here (no klogd): dmesg has them.
-SYSLOGD_ARGS="-s 64 -b 1 -D"
+# messages aren't copied here (no klogd): dmesg has them. (64 + 64 KB before:
+# RAM that can't be had back, for a log that is read only when something's
+# wrong, and then its last lines.)
+SYSLOGD_ARGS="-s 32 -b 1 -D"

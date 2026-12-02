@@ -47,7 +47,6 @@ WHERE = {
     'sbc': 'Bluetooth (sd/fathom/bt)',
     'libfreeaptx': 'Bluetooth (sd/fathom/bt)',
     'wpa_supplicant': 'Wi-Fi (sd/fathom/wifi)',
-    'iw': 'Wi-Fi (sd/fathom/wifi)',
     'libnl': 'Wi-Fi (sd/fathom/wifi)',
     'lighttpd': 'the network drive (sd/fathom/share)',
     'mbedtls': 'the network drive (sd/fathom/share): TLS',

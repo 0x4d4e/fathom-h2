@@ -126,6 +126,20 @@ void usb_dac_mode(void)
     fprintf(stderr, "usb dac mode: on\n");
 }
 
+/* At the player's start: the port left a USB DAC (a player that crashed, was
+ * killed or ran out of memory in USB DAC mode: only usb_dac_mode_end puts it
+ * back). The computer still listed "Fathom Audio", the music it sent went
+ * nowhere, and USB drive mode lent the card to a computer that saw no drive.
+ * Back to serial, network and USB drive, as usb_dac_mode_end does it. */
+void usb_dac_leftover(void)
+{
+    if (access("/sys/kernel/config/usb_gadget/fathom/configs/c.1/uac2.0", F_OK) != 0) return;
+    fprintf(stderr, "usb dac mode: left on by the last player: back to normal\n");
+    g_usb_quiet_until = clock_ms32() + 15000;
+    g_usb_quiet = 1;
+    usb_gadget("normal");
+}
+
 /* Media keys for the computer (fathom-usbgadget's HID function): one report
  * with the key's bit, then one with none, as a keyboard sends them. */
 static int g_hid = -1;

@@ -1,0 +1,22 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Spin's lists: four tall rows, an album's artist on a line under its title
+; (detail = below), every other row a shade lighter, the playing row in amber.
+[layout]
+format = 1
+
+[list]
+rows = 4
+gap = 0
+margin = 8
+detail = below
+color.current = signal
+value_color.current = signal
+
+[box stripe]
+x = 0
+y = 0
+w = 320
+bottom = 0
+bg = #1B181E
+when = odd, !selected

@@ -159,6 +159,9 @@ printf 'aa:00:00:00:00:05\t2412\t-45\t[WPA2-SAE-CCMP][ESS]\tW3\naa:00:00:00:00:0
 out=$($T/fathom-wifi scan 0)
 check "scan: WPA3 only 2, WPA2/WPA3 and a name with a WPA2 access point 1" '[ "$out" = "$(printf "W3|-45|2|0\nMixed|-50|1|0\nTwo|-52|1|0")" ]'
 mv $T/st/scan.keep $T/st/scan
+: > $T/st/calls
+out=$($T/fathom-wifi results)
+check "results: the same list, no scan asked for" '[ "$out" = "$(printf "%s|-40|1|1\n-dash|-55|0|0\n%s|-60|0|0" "$A" "$Q")" ] && ! grep -qx scan $T/st/calls'
 check "ssid (for the hook): the real name" '[ "$($T/fathom-wifi ssid)" = "$A" ]'
 check "saved: the real names" '[ "$($T/fathom-wifi saved)" = "$(printf "Home\n%s" "$A")" ]'
 echo ok > $T/st/join; : > $T/st/calls

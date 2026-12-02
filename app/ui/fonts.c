@@ -267,11 +267,12 @@ static const void *wrap_glyph_bitmap(lv_font_glyph_dsc_t *g, lv_draw_buf_t *buf)
     return buf;
 }
 
-lv_font_t *ui_font_ttf(const void *ttf, size_t len, int px, const lv_font_t *fallback)
+lv_font_t *ui_font_ttf(const void *ttf, size_t len, int px, const lv_font_t *fallback, int cache)
 {
     font_cov_t *cov = font_cov_new(ttf, len);
     if (!cov) return NULL;
-    lv_font_t *inner = lv_tiny_ttf_create_data(ttf, len, px);
+    /* (tiny_ttf's own default, as lv_tiny_ttf_create_data: kerning on) */
+    lv_font_t *inner = lv_tiny_ttf_create_data_ex(ttf, len, px, LV_FONT_KERNING_NORMAL, (size_t)(cache > 0 ? cache : 1));
     wrap_t *w = calloc(1, sizeof *w);
     if (!inner || !w) {
         if (inner) lv_tiny_ttf_destroy(inner);
@@ -286,6 +287,15 @@ lv_font_t *ui_font_ttf(const void *ttf, size_t len, int px, const lv_font_t *fal
     w->inner = inner;
     w->cov = cov;
     return &w->font;
+}
+
+void ui_font_ttf_free(const lv_font_t *font)
+{
+    if (!font) return;
+    wrap_t *w = (wrap_t *)(void *)(uintptr_t)font;   /* (the font is the wrapper's first member) */
+    lv_tiny_ttf_destroy(w->inner);
+    font_cov_free(w->cov);
+    free(w);
 }
 
 /* ---------- character packs ---------- */

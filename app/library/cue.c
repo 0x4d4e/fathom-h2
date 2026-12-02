@@ -3,6 +3,7 @@
 #include "library/cue.h"
 #include "core/path.h"
 #include "core/utf8.h"
+#include "library/text.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -13,65 +14,26 @@
 
 /* ---------- text encodings ---------- */
 
-/* Well-formed UTF-8 (no overlong forms, surrogates or values past U+10FFFF):
- * a Latin-1 sheet almost never passes by chance. */
-static int valid_utf8(const unsigned char *s, size_t n)
-{
-    for (size_t i = 0; i < n;) {
-        unsigned c = s[i];
-        if (c < 0x80) { i++; continue; }
-        size_t k = c >= 0xC2 && c <= 0xDF ? 1 : c >= 0xE0 && c <= 0xEF ? 2 : c >= 0xF0 && c <= 0xF4 ? 3 : 0;
-        if (!k || i + k >= n) return 0;          /* not a lead byte, or cut short */
-        unsigned lo = 0x80, hi = 0xBF;
-        if (c == 0xE0) lo = 0xA0;
-        else if (c == 0xED) hi = 0x9F;
-        else if (c == 0xF0) lo = 0x90;
-        else if (c == 0xF4) hi = 0x8F;
-        if (s[i + 1] < lo || s[i + 1] > hi) return 0;
-        for (size_t j = 2; j <= k; j++)
-            if ((s[i + j] & 0xC0) != 0x80) return 0;
-        i += k + 1;
-    }
-    return 1;
-}
-
-/* Windows-1252's 0x80-0x9F (what most 8-bit sheets are written in: EAC on a
- * Western Windows); the rest is Latin-1. Undefined ones stay as Latin-1's. */
-static const uint16_t CP1252[32] = {
-    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
-};
-
 char *cue_to_utf8(const char *text, size_t len, size_t *out_len)
 {
     const unsigned char *s = (const unsigned char *)text;
     char *o;
     size_t w = 0;
     if (len >= 2 && ((s[0] == 0xFF && s[1] == 0xFE) || (s[0] == 0xFE && s[1] == 0xFF))) {   /* UTF-16 */
-        int le = s[0] == 0xFF;
-        if (!(o = malloc(len / 2 * 3 + 1))) return NULL;
-        for (size_t i = 2; i + 1 < len; i += 2) {
-            uint32_t u = le ? (uint32_t)(s[i] | s[i + 1] << 8) : (uint32_t)(s[i] << 8 | s[i + 1]);
-            if (u >= 0xD800 && u < 0xDC00 && i + 3 < len) {
-                uint32_t lo = le ? (uint32_t)(s[i + 2] | s[i + 3] << 8) : (uint32_t)(s[i + 2] << 8 | s[i + 3]);
-                if (lo >= 0xDC00 && lo < 0xE000) { u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00); i += 2; }
-            }
-            if (u >= 0xD800 && u < 0xE000) u = 0xFFFD;   /* an unpaired surrogate */
-            if (u == 0) break;
-            w += utf8_encode(u, o + w);
-        }
+        if (!(o = malloc(len / 2 * 3 + 5))) return NULL;
+        w = text_utf16(s + 2, len - 2, s[0] == 0xFF, 1, o, len / 2 * 3 + 5);
     } else if (len >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) {   /* UTF-8 with a BOM */
         if (!(o = malloc(len - 2))) return NULL;
         memcpy(o, s + 3, len - 3);
         w = len - 3;
-    } else if (valid_utf8(s, len)) {
+    } else if (text_utf8_valid(s, len)) {
         if (!(o = malloc(len + 1))) return NULL;
         memcpy(o, s, len);
         w = len;
     } else {                                     /* 8-bit */
         if (!(o = malloc(len * 3 + 1))) return NULL;
         for (size_t i = 0; i < len; i++)
-            w += utf8_encode(s[i] >= 0x80 && s[i] < 0xA0 ? CP1252[s[i] - 0x80] : s[i], o + w);
+            w += utf8_encode(text_cp1252(s[i]), o + w);   /* (Windows-1252: what most 8-bit sheets are, EAC on a Western Windows) */
     }
     o[w] = '\0';
     if (out_len) *out_len = w;

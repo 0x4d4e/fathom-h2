@@ -15,51 +15,30 @@
 #include "core/utf8.h"
 #include "library/cue.h"
 #include "library/tags.h"
+#include "library/text.h"
 
 /* ---------- the text as UTF-8 ---------- */
 
-static int utf8_valid(const unsigned char *b, size_t n)
-{
-    for (size_t i = 0; i < n;) {
-        unsigned c = b[i];
-        size_t k = c < 0x80 ? 1 : (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 0;
-        if (!k || i + k > n || (k == 2 && c < 0xc2)) return 0;
-        for (size_t j = 1; j < k; j++)
-            if ((b[i + j] & 0xc0) != 0x80) return 0;
-        i += k;
-    }
-    return 1;
-}
-
 /* in as UTF-8, malloc'd and NUL-ended (its length in *out_len): as it is if
  * it is UTF-8 (a mark at its start dropped), from UTF-16 if it starts with
- * that mark, else its bytes taken as Latin-1. */
+ * that mark, else its bytes taken as Windows-1252 (Latin-1, and ’ “ ” – …). */
 static char *to_utf8(const char *in, size_t len, size_t *out_len)
 {
     const unsigned char *b = (const unsigned char *)in;
     char *o;
     size_t w = 0;
     if (len >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff))) {
-        int le = b[0] == 0xff;
         if (!(o = malloc(len / 2 * 3 + 5))) return NULL;
-        for (size_t i = 2; i + 1 < len; i += 2) {
-            uint32_t u = le ? (uint32_t)(b[i] | b[i + 1] << 8) : (uint32_t)(b[i] << 8 | b[i + 1]);
-            if (u >= 0xd800 && u < 0xdc00 && i + 3 < len) {
-                uint32_t lo = le ? (uint32_t)(b[i + 2] | b[i + 3] << 8) : (uint32_t)(b[i + 2] << 8 | b[i + 3]);
-                if (lo >= 0xdc00 && lo < 0xe000) { u = 0x10000 + ((u - 0xd800) << 10) + (lo - 0xdc00); i += 2; }
-            }
-            if (u >= 0xd800 && u < 0xe000) u = 0xfffd;   /* (half a pair) */
-            if (u) w += utf8_encode(u, o + w);
-        }
-    } else if (utf8_valid(b, len)) {
+        w = text_utf16(b + 2, len - 2, b[0] == 0xff, 0, o, len / 2 * 3 + 5);
+    } else if (text_utf8_valid(b, len)) {
         size_t skip = len >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf ? 3 : 0;
         if (!(o = malloc(len - skip + 1))) return NULL;
         for (size_t i = skip; i < len; i++)
             if (b[i]) o[w++] = (char)b[i];
     } else {
-        if (!(o = malloc(len * 2 + 1))) return NULL;
+        if (!(o = malloc(len * 3 + 1))) return NULL;
         for (size_t i = 0; i < len; i++)
-            if (b[i]) w += utf8_encode(b[i], o + w);
+            if (b[i]) w += utf8_encode(text_cp1252(b[i]), o + w);
     }
     o[w] = '\0';
     *out_len = w;

@@ -1,0 +1,136 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Spin's Now Playing: the ground is the cover's colour, dark (art_dim); the
+; record behind the sleeve turns while it plays (a strip of 8 frames); the
+; artist and the album close up under the title (below); a chip says Hi-Res or
+; Lossless, a heart a favourite.
+[layout]
+format = 1
+
+[screen]
+bg = art_dim
+
+; the record, half out of its sleeve: drawn first, the cover over it
+[image record]
+x = 92
+y = 33
+file = record.png
+frames = 8
+columns = 4
+fps = 6
+when = playing
+
+[image record_still]
+x = 92
+y = 33
+file = record-still.png
+when = !playing, !radio
+
+[cover art]
+x = 10
+y = 10
+size = 120
+shadow = none
+radius = 4
+
+[text title]
+x = 168
+y = 12
+w = 140
+lines = 2
+text = {title}
+font = title
+color = text
+
+[text artist]
+x = 168
+w = 140
+below = title, 4
+text = {artist}
+color = art
+overflow = scroll
+
+[text album]
+x = 168
+w = 140
+below = artist, 2
+text = {album}
+font = meta
+color = text_muted
+overflow = scroll
+
+[text hires]
+x = 168
+below = album, 8
+h = 22
+pad = 8
+valign = caps
+text = Hi-Res
+font = meta
+color = art_text
+bg = art
+radius = pill
+when = hires
+
+[text lossless]
+x = 168
+below = album, 8
+h = 22
+pad = 8
+valign = caps
+text = Lossless
+font = meta
+color = text
+bg = surface
+radius = pill
+when = lossless, !hires
+
+[image heart]
+right = 14
+below = album, 13
+file = heart.png
+when = favourite
+
+[progress bar]
+x = 10
+y = 170
+w = 300
+h = 4
+radius = pill
+color = art
+bg = surface
+bg.paused = #3A3540
+
+[text position]
+x = 10
+y = 182
+text = {position}
+font = meta
+color = text
+color.scrubbing = art
+
+[text sleep]
+x = 110
+y = 182
+w = 100
+align = center
+text = {sleep}
+font = meta
+color = text_muted
+when = sleep, !radio
+
+[text remaining]
+right = 10
+y = 182
+text = {remaining}
+font = meta
+color = text_muted
+when = !radio
+
+[text state]
+right = 10
+y = 182
+text = {state}
+font = meta
+color = art
+when = radio

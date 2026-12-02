@@ -26,12 +26,6 @@ typedef struct {
      * at the link's rate), takes the profile (NULL = off) and returns 1; the
      * engine then doesn't. NULL or 0: the engine runs it. */
     int  (*set_eq)(void *ctx, const eq_profile_t *p);
-    /* Optional: 1 when flush() may be called from another thread while a
-     * write() is under way, cutting it short (ALSA: the kernel wakes the
-     * write). The engine then cuts a write short for a skip or a seek; NULL or
-     * 0 (Bluetooth: its flush is a round trip to bluez-alsa and resets the
-     * resampler the write is using): it waits for the write, as before. */
-    int  (*can_cut)(void *ctx);
     /* Optional: as flush(), but without the click of sound stopped
      * mid-waveform: what's playing fades out over a few ms (a little may stay
      * queued, about 30 ms). Only from the thread that writes, with no write
@@ -48,7 +42,29 @@ typedef struct {
      * and would run a second ahead of what's heard), during a fade, and for
      * a few seconds after a sound setting changes. NULL or 0: as it comes. */
     long (*join_depth)(void *ctx);
+    /* Optional: 1 when open() for another format, on an output that is open,
+     * keeps what it has queued playing (Bluetooth: the link's format never
+     * changes, only the conversion before it). The engine then neither plays
+     * the queue out nor drops it for a change of format: a gapless change
+     * stays gapless, and the engine's lock isn't held meanwhile (bluez-alsa's
+     * Drain: the whole queue, then 200 ms). NULL or 0: played out first
+     * (gapless), or dropped. */
+    int  (*open_keeps)(void *ctx);
+    /* Optional: the bits per sample the device took at the last open (16, 24,
+     * 32): fewer than asked where it has no deeper format (a 16-bit-only USB
+     * DAC; Bluetooth's link). 0 or NULL: as asked. */
+    unsigned (*wire_bits)(void *ctx);
+    /* Optional: memory kept for what's queued (ALSA: its copy for flush_soft,
+     * up to 448 KB, and the conversion buffer), given back during a long pause.
+     * OUT_IDLE_ASK: 1 if it has such memory (any thread, with the engine's
+     * lock). OUT_IDLE_FREE: give it back; the queue has been dropped (flush)
+     * and nothing is written meanwhile. OUT_IDLE_BACK: made again, before the
+     * next write. FREE and BACK only from the thread that writes, with no
+     * write under way. NULL: none (Bluetooth, SDL...). */
+    int  (*idle)(void *ctx, int what);
 } audio_output_t;
+
+enum { OUT_IDLE_ASK, OUT_IDLE_FREE, OUT_IDLE_BACK };
 
 int  out_sdl_create(audio_output_t *out);
 
@@ -56,6 +72,9 @@ int  out_sdl_create(audio_output_t *out);
 int  out_alsa_create(audio_output_t *out, const char *device);
 /* For engine_switch_output(): arg is the new device path (output closed). */
 void out_alsa_set_device(void *ctx, void *device);
+/* For an output that never fades (flush_soft unused: USB DAC mode's relay):
+ * 0, no copy of what's queued is kept for it (350-450 KB on the H2's DAC). */
+void out_alsa_set_history(void *ctx, int on);
 /* Bit-perfect checks (tools/bitperfect): append every byte written to the card,
  * in the card's own format, to f (NULL: stop). */
 #include <stdio.h>

@@ -1,0 +1,40 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Lists of eight low rows, the selection a bar from edge to edge, a line under
+; every row and every other row a shade lighter.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[list]
+rows = 8
+gap = 0
+margin = 4
+font = 17
+value_font = 15
+color = text
+value_color = text_muted
+
+[selection]
+style = bar
+bg = select_bg
+radius = 0
+
+[box stripe]
+x = 0
+y = 0
+w = 320
+h = 26
+bg = surface
+opacity = 35
+when = odd, !selected
+
+[box line]
+x = 0
+bottom = 0
+w = 320
+h = 1
+bg = surface
+when = !selected

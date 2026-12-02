@@ -30,16 +30,43 @@
  * tells anyone when it changes, so they're read once a second, and four
  * times a second while a device on the port is being placed.
  *
+ * The microSD card taken out and put back (since review-system.md P3): the
+ * kernel's uevents are read here too, from a NETLINK_KOBJECT_UEVENT socket
+ * that sleeps until one comes, and /usr/libexec/fathom-sdcard is run for the
+ * card's disk's (SUBSYSTEM=block, DEVTYPE=disk) only, one at a time, in order,
+ * with the environment busybox's uevent gave it (ours plus the event's
+ * fields). busybox's uevent did it in a process of its own, and ran a shell
+ * for every event: dozens at each Wi-Fi or Bluetooth start, each to find on
+ * its first line that it wasn't the card's. While fathom-sdcard runs (it
+ * stops or starts everything that runs from the card: seconds), the port's
+ * role is looked after as usual; card events that come meanwhile wait their
+ * turn here.
+ *
+ * The USB audio driver (snd-usb-audio and what it needs) is a module on the
+ * card, loaded here when an audio interface shows up on the port and unloaded
+ * when the port goes back to sink (the review's decision 6, 2026-12-01): 290 KB
+ * not held while no DAC is in use. A module in use (the player has the DAC
+ * open) stays: unloading it is tried again at the next change.
+ *
  * Messages go to syslog ("usbrole"; to stderr too when run from a terminal).
  */
+#define _GNU_SOURCE                     /* (ppoll) */
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/gpio.h>
+#include <linux/netlink.h>
+#include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
@@ -47,6 +74,7 @@
 #include "core/clock.h"
 #include "gpio_line.h"
 #include "sysfile.h"
+#include "uevent_msg.h"
 
 #define TICK_MS       250       /* while placing a device as the host */
 #define IDLE_MS       1000      /* otherwise: nothing here needs to be quicker */
@@ -144,26 +172,238 @@ static int bus_contents(void)
     return !hub && want > 0 && have >= want ? 3 : 1;
 }
 
+/* The USB audio driver: loaded when a DAC shows up, unloaded when the port
+ * goes back to sink. In order (each needs those before it); a file that isn't
+ * there is passed over (a kernel with that part built in). The kernel takes no
+ * module option from its command line by itself: lowlatency=0 is given here
+ * (the cards' timing as before; linux_cmdline.txt had it). */
+#define MODULES "/mnt/sd/fathom/wifi/modules"
+static const char *const AUDIO_MODS[][2] = {
+    {"snd-hwdep", ""}, {"snd-rawmidi", ""}, {"snd-usbmidi-lib", ""}, {"snd-usb-audio", "lowlatency=0"},
+};
+#define N_AUDIO_MODS ((int)(sizeof AUDIO_MODS / sizeof AUDIO_MODS[0]))
+static int g_audio_loaded;      /* 1 once loaded here (or found loaded) */
+static int g_audio_failed;      /* said once until it loads */
+
+static void audio_driver_load(void)
+{
+    if (g_audio_loaded) return;
+    long t0 = (long)clock_ms();
+    for (int i = 0; i < N_AUDIO_MODS; i++) {
+        char path[160];
+        snprintf(path, sizeof path, "%s/%s.ko", MODULES, AUDIO_MODS[i][0]);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == ENOENT && i < N_AUDIO_MODS - 1) continue;   /* (built in) */
+            if (!g_audio_failed) syslog(LOG_ERR, "USB audio driver: %s: %m", path);
+            g_audio_failed = 1;
+            return;
+        }
+        int r = (int)syscall(SYS_finit_module, fd, AUDIO_MODS[i][1], 0);
+        int err = errno;
+        close(fd);
+        if (r != 0 && err != EEXIST) {
+            errno = err;
+            if (!g_audio_failed) syslog(LOG_ERR, "USB audio driver: loading %s: %m", AUDIO_MODS[i][0]);
+            g_audio_failed = 1;
+            return;
+        }
+    }
+    g_audio_loaded = 1;
+    g_audio_failed = 0;
+    char ms[16];
+    snprintf(ms, sizeof ms, "%ld", (long)clock_ms() - t0);
+    say("USB audio driver loaded (%s ms)", ms);
+}
+
+static void audio_driver_unload(void)
+{
+    if (!g_audio_loaded) return;
+    for (int i = N_AUDIO_MODS - 1; i >= 0; i--) {
+        char name[40];
+        snprintf(name, sizeof name, "%s", AUDIO_MODS[i][0]);
+        for (char *c = name; *c; c++) if (*c == '-') *c = '_';      /* (the kernel's name for it) */
+        if (syscall(SYS_delete_module, name, O_NONBLOCK) != 0 && errno != ENOENT) {
+            if (i == N_AUDIO_MODS - 1) { say("%s", "USB audio driver in use: kept"); return; }
+        }
+    }
+    g_audio_loaded = 0;
+    say("%s", "USB audio driver unloaded");
+}
+
 static void set_drp(int on)
 {
     gpio_line_set(g_cfg1, on);
     gpio_line_set(g_cfg0, on);
     say("%s", on ? "dual role (looking for a USB DAC)" : "sink only");
+    if (!on) audio_driver_unload();
 }
 
 static void on_signal(int s) { (void)s; g_quit = 1; }
 
+/* ---- the card's uevents ---- */
+
+#define SDCARD     "/usr/libexec/fathom-sdcard"
+#define UEV_BUF    8192         /* one message: the kernel's are 2 KB at most */
+#define UEV_QUEUE  16           /* card events waiting for the one before (a few at most) */
+#define UEV_ENV    128          /* ours (about 10) and the event's (64 at most) */
+
+extern char **environ;
+
+static int g_uev = -1;          /* the socket; -1 none (logged: the card isn't watched) */
+static pid_t g_sdcard;          /* fathom-sdcard running, 0 none */
+struct uev { struct uev *next; size_t len; char msg[]; };
+static struct uev *g_head, **g_tail = &g_head;
+static int g_queued;
+static sigset_t g_wait_mask;    /* the mask while waiting: TERM, INT and CHLD let in (blocked otherwise) */
+
+static void on_child(int s) { (void)s; }   /* (only to end the wait) */
+
+static void uev_open(void)
+{
+    int fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+    if (fd < 0) { syslog(LOG_ERR, "uevent socket: %m: the card's removal won't be seen"); return; }
+    /* Room for a burst (a Wi-Fi or Bluetooth start: dozens), read as they come */
+    int sz = 256 * 1024;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &sz, sizeof sz))
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
+    struct sockaddr_nl a;
+    memset(&a, 0, sizeof a);
+    a.nl_family = AF_NETLINK;
+    a.nl_groups = 1;            /* the kernel's own events */
+    if (bind(fd, (struct sockaddr *)&a, sizeof a)) {
+        syslog(LOG_ERR, "uevent socket: %m: the card's removal won't be seen");
+        close(fd);
+        return;
+    }
+    g_uev = fd;
+}
+
+/* Everything waiting on the socket: the card's disk's events queued, the rest dropped */
+static void uev_read(void)
+{
+    char buf[UEV_BUF];
+    for (;;) {
+        struct sockaddr_nl from;
+        struct iovec iov = {buf, sizeof buf - 1};
+        struct msghdr m;
+        memset(&m, 0, sizeof m);
+        memset(&from, 0, sizeof from);
+        m.msg_name = &from;
+        m.msg_namelen = sizeof from;
+        m.msg_iov = &iov;
+        m.msg_iovlen = 1;
+        ssize_t n = recvmsg(g_uev, &m, MSG_DONTWAIT);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == ENOBUFS) { say("%s", "uevents lost: the socket's buffer was full"); continue; }
+            return;                                   /* (EAGAIN: nothing more) */
+        }
+        if (from.nl_pid != 0 || (m.msg_flags & MSG_TRUNC)) continue;   /* the kernel's, and whole */
+        buf[n] = '\0';
+        if (!uevent_is_block_disk(buf, (size_t)n)) continue;
+        if (g_queued >= UEV_QUEUE) { say("%s", "too many card events waiting: one dropped"); continue; }
+        struct uev *u = malloc(sizeof *u + (size_t)n + 1);
+        if (!u) continue;
+        u->next = NULL;
+        u->len = (size_t)n;
+        memcpy(u->msg, buf, (size_t)n + 1);
+        *g_tail = u;
+        g_tail = &u->next;
+        g_queued++;
+    }
+}
+
+/* fathom-sdcard done: collected */
+static void uev_reap(void)
+{
+    if (!g_sdcard) return;
+    pid_t r = waitpid(g_sdcard, NULL, WNOHANG);
+    if (r == g_sdcard || (r < 0 && errno == ECHILD)) g_sdcard = 0;
+}
+
+/* The next card event's fathom-sdcard started, if none is running */
+static void uev_run(void)
+{
+    if (g_sdcard || !g_head) return;
+    struct uev *u = g_head;
+    g_head = u->next;
+    if (!g_head) g_tail = &g_head;
+    g_queued--;
+    char *env[UEV_ENV];
+    uevent_env(u->msg, u->len, environ, env, UEV_ENV);
+    /* (its signals as a program started by a shell has them: none blocked, the defaults) */
+    posix_spawnattr_t at;
+    sigset_t none, dfl;
+    sigemptyset(&none);
+    sigemptyset(&dfl);
+    sigaddset(&dfl, SIGTERM);
+    sigaddset(&dfl, SIGINT);
+    sigaddset(&dfl, SIGCHLD);
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setsigmask(&at, &none);
+    posix_spawnattr_setsigdefault(&at, &dfl);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    static char prog[] = SDCARD;
+    char *argv[] = {prog, NULL};
+    pid_t pid;
+    int e = posix_spawn(&pid, SDCARD, NULL, &at, argv, env);
+    posix_spawnattr_destroy(&at);
+    if (e) syslog(LOG_ERR, SDCARD ": %s", strerror(e));
+    else g_sdcard = pid;
+    free(u);                    /* (env pointed into it: the program has its own copy now) */
+}
+
+/* ms milliseconds (or until asked to stop), the card's events seen to meanwhile */
+static void sleep_ms(int ms)
+{
+    int64_t end = clock_ms() + ms;
+    while (!g_quit) {
+        uev_reap();
+        uev_run();
+        int64_t left = end - clock_ms();
+        if (left <= 0) return;
+        struct timespec ts = {(time_t)(left / 1000), (long)(left % 1000) * 1000000L};
+        struct pollfd p = {g_uev, POLLIN, 0};
+        /* (signals are let in only here: a child's end or a TERM can't come
+         * between the look above and the wait, and be missed until the next tick) */
+        if (ppoll(&p, g_uev >= 0 ? 1 : 0, &ts, &g_wait_mask) > 0 && (p.revents & POLLIN)) uev_read();
+    }
+}
+
 int main(void)
 {
     openlog("usbrole", isatty(2) ? LOG_PERROR : 0, LOG_DAEMON);
+    /* TERM, INT and a child's end: blocked but while waiting (sleep_ms), and handled there */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sa.sa_handler = on_child;
+    sa.sa_flags = SA_NOCLDSTOP;
+    sigaction(SIGCHLD, &sa, NULL);
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGTERM);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &block, &g_wait_mask);
+    sigdelset(&g_wait_mask, SIGTERM);
+    sigdelset(&g_wait_mask, SIGINT);
+    sigdelset(&g_wait_mask, SIGCHLD);
+    uev_open();                 /* first: the card's events from as early as can be */
     /* Start as the bootloader leaves the chip: sink. */
     g_cfg1 = gpio_line_request("GPIOB", 30, 0, "tcs1421-cfg1");
     g_cfg0 = gpio_line_request("GPIOD", 5, 0, "tcs1421-cfg0");
-    if (g_cfg1 < 0 || g_cfg0 < 0) { syslog(LOG_ERR, "CFG pins: %m"); return 1; }
+    if (g_cfg1 < 0 || g_cfg0 < 0) {
+        /* (the card is still looked after: that's not the pins' business) */
+        syslog(LOG_ERR, "CFG pins: %m: the port's role is left as it is");
+        while (!g_quit) sleep_ms(60000);
+        return 1;
+    }
     find_vbus_regulator();
     if (!g_vbus_state[0]) say("%s", "no usb-vbus regulator: host detection off");
-    signal(SIGTERM, on_signal);
-    signal(SIGINT, on_signal);
 
     int drp = 0, no_vbus_ms = 0, host_ms = 0;
     int wait_ms = NO_VBUS_MS;        /* how long without VBUS before DRP */
@@ -173,8 +413,8 @@ int main(void)
     long last = (long)clock_ms();
     int tick = IDLE_MS;
     while (!g_quit) {
-        struct timespec ts = {tick / 1000, (tick % 1000) * 1000000L};
-        nanosleep(&ts, NULL);
+        sleep_ms(tick);
+        if (g_quit) break;
         long t = (long)clock_ms();
         int dt = (int)(t - last);      /* (timers count what really went by) */
         last = t;
@@ -205,7 +445,12 @@ int main(void)
         }
         host_ms += dt;
         int bus = bus_contents();
-        if (bus == 2) { host_ms = 0; retry_ms = RETRY_MS; continue; }   /* a DAC: stay the host */
+        if (bus == 2) {                                      /* a DAC: stay the host */
+            audio_driver_load();
+            host_ms = 0;
+            retry_ms = RETRY_MS;
+            continue;
+        }
         tick = TICK_MS;
         if (bus == 3 || (bus == 1 && host_ms >= NOT_AUDIO_MS)) { /* a computer, most likely */
             say("%s", "host, but no audio interface on the port: a computer?");

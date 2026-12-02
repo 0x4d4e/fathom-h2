@@ -176,6 +176,39 @@ static void test_stale(void)
     fail_with = 0;
 }
 
+/* Another network (dnscache_flush): nothing of the last one's given, not
+ * even as the fallback, and a lookup under way then isn't kept */
+static void test_flush(void)
+{
+    dnscache_test_reset();
+    lookups = frees = fail_with = 0;
+    struct addrinfo *r = NULL;
+    CHECK(ask("portal.example.org", "443", &r) == 0 && lookups == 1);
+    dnscache_freeaddrinfo(r, fake_free);
+    dnscache_flush();
+    CHECK(ask("portal.example.org", "443", &r) == 0 && lookups == 2);    /* fresh, and asked all the same */
+    dnscache_freeaddrinfo(r, fake_free);
+    dnscache_flush();
+    fail_with = EAI_AGAIN;                           /* the new router not answering yet: no old address */
+    r = NULL;
+    CHECK(ask("portal.example.org", "443", &r) == EAI_AGAIN && !r);
+    fail_with = 0;
+    /* a background lookup begun on the old network, answered after the change */
+    CHECK(ask("portal.example.org", "443", &r) == 0 && lookups == 4);
+    dnscache_freeaddrinfo(r, fake_free);
+    t_now += DNSCACHE_FRESH_MS + 1;
+    hold = 1;
+    CHECK(ask("portal.example.org", "443", &r) == 0 && r);   /* old: given, asked again behind */
+    dnscache_freeaddrinfo(r, fake_free);
+    for (int i = 0; i < 200 && lookups < 5; i++) usleep(1000);
+    dnscache_flush();
+    hold = 0;
+    settle();
+    CHECK(lookups == 5);
+    CHECK(ask("portal.example.org", "443", &r) == 0 && lookups == 6);    /* its answer wasn't kept */
+    dnscache_freeaddrinfo(r, fake_free);
+}
+
 static void test_passed_through(void)
 {
     dnscache_test_reset();
@@ -297,6 +330,7 @@ int main(void)
     dnscache_test_clock(fake_clock);
     test_kept();
     test_stale();
+    test_flush();
     test_passed_through();
     test_many_out();
     test_prefetch();

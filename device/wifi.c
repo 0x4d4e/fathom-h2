@@ -415,7 +415,10 @@ static void say_why(const char *ssid, const wifiwhy_info_t *w)
     case WIFIWHY_NOT_FOUND: say_name("Couldn't join %s: not in range", ssid); break;
     case WIFIWHY_FULL: say_name("Couldn't join %s: too many devices on it", ssid); break;
     case WIFIWHY_SECURITY: say_name_more("Couldn't join %s: its security isn't one the H2 has (code %s)", ssid, more); break;
-    case WIFIWHY_REFUSED: say_name_more("Couldn't join %s: the network said no (code %s)", ssid, more); break;
+    case WIFIWHY_REFUSED:   /* (often a router that steers devices to 5 GHz: the H2's chip has 2.4 GHz alone) */
+        say_name_more("Couldn't join %s: the network said no (code %s). If its 2.4 and 5 GHz share the name, "
+                      "give 2.4 GHz its own: the H2 uses 2.4 GHz only", ssid, more);
+        break;
     case WIFIWHY_WRONG_KEY: say_name("Wrong password for %s", ssid); break;
     default: say_name("Couldn't join %s", ssid); break;
     }

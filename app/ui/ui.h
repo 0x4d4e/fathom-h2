@@ -61,7 +61,7 @@ struct ui_fonts {
 #define UI_TRANSPORT_DEFAULT       0   /* sound.transport: the USB DAC's transport mode */
 #define UI_PAUSE_ON_UNPLUG_DEFAULT 1   /* playback.pause_on_unplug: headphones out pause */
 #define UI_AUTO_OFF_DEFAULT        15  /* power.auto_off: minutes idle and paused; 0 = never */
-#define UI_BT_RANGE_DEFAULT        0   /* bluetooth.range: 1 longer range, 0 best sound */
+#define UI_BT_RANGE_DEFAULT        1   /* bluetooth.range: 1 longer range (the default: fathom-bt agrees), 0 best sound */
 #define UI_SHUF_ALBUMS_DEFAULT     0   /* shuffle.albums: shuffle albums, not songs */
 #define UI_SHUF_FRESH_DEFAULT      1   /* shuffle.freshness: the less played first */
 #define UI_SHUF_INTERLUDES_DEFAULT 1   /* shuffle.skip_interludes */

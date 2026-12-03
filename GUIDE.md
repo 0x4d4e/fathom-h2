@@ -206,8 +206,8 @@ headphones** and select them. Playback moves to them while they're connected, th
 keys set their volume, and their own buttons play, pause and skip. Menu on a paired
 device forgets it.
 
-If the sound breaks up a few metres away, Settings → Bluetooth → Audio → **Longer range**
-sends less over the air so the link holds further; **Best sound** is the default. With
+Settings → Bluetooth → Audio is **Longer range** by default: it sends less over the air, so
+the link holds further away. **Best sound** sends more, for when the H2 stays close. With
 Wi-Fi on, Bluetooth shares the radio with it, so turning Wi-Fi off can help too.
 
 **AirPods** (and Beats that do the same) pause the music when you take one out of your ear,

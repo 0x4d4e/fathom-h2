@@ -152,6 +152,7 @@ void pod_episode_row(int i, char *main, size_t mn, char *meta, size_t tn, int *p
 /* Find podcasts: a show found, or a line saying how the search goes */
 void pod_found_row(int i, char *main, size_t mn, char *meta, size_t tn, int *playing)
 {
+    (void)playing;                             /* (a show found never plays from here) */
     if (S.pod_nf <= 0) {
         snprintf(main, mn, "%s", tr(S.pod_search == 0 ? "Searching\xE2\x80\xA6"
                                     : S.pod_search == -2 ? netclock_why("Couldn't reach the directory") : "No podcasts found"));
@@ -159,10 +160,8 @@ void pod_found_row(int i, char *main, size_t mn, char *meta, size_t tn, int *pla
     }
     if (i >= S.pod_nf) return;
     snprintf(main, mn, "%s", S.pod_found[i].title);
-    if (pod_subscribed(S.pod_found[i].url)) {
+    if (pod_subscribed(S.pod_found[i].url))   /* ("Added" alone: the playing mark beside it read as the show playing) */
         snprintf(meta, tn, "%s", tr("Added"));
-        *playing = 1;
-    }
 }
 
 /* ---------- Podcasts: what Play and Menu do ---------- */

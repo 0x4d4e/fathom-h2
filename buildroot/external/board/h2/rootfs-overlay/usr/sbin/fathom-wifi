@@ -618,6 +618,12 @@ connect)
             cli set_network "$id" key_mgmt NONE > /dev/null
         fi
     fi
+    # A router that turned a join down is set aside by wpa_supplicant for a while: the
+    # next try then found nothing to join and said "not in range" a metre from it (a
+    # user's, 0.25.0: a router steering devices to 5 GHz, which refuses the first tries
+    # on 2.4). A join asked for tries it again. (bssid_ignore from wpa_supplicant 2.10,
+    # blacklist before.)
+    cli bssid_ignore clear | grep -q OK || cli blacklist clear > /dev/null
     cli enable_network "$id" > /dev/null
     cli select_network "$id" > /dev/null               # (the others off while it's joined; status: a minute without it, back on)
     up; echo $up > $RUN/seen

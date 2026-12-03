@@ -222,14 +222,15 @@ start)
     # The threads that encode and send the audio run real-time (SCHED_FIFO
     # 10), so a busy network drive or SSH can't starve them (heard as gaps in
     # the headphones); they only ever work as fast as the music comes
-    # Settings > Bluetooth > Audio: "Longer range" (bluetooth.range = 1) sends
+    # Settings > Bluetooth > Audio: "Longer range" (bluetooth.range = 1, the
+    # default: anything but 0, as UI_BT_RANGE_DEFAULT in the player) sends
     # less over the air, so the link has room to resend what's lost further
     # away: SBC at medium quality, AAC at 128 kb/s, and no aptX (fixed at
     # 352 kb/s). The chip already transmits at its maximum (12 dBm).
     ba=$(bluealsa)
     ba_caps
     codecs= rt= range=
-    if [ "$(setting bluetooth.range)" = 1 ]; then
+    if [ "$(setting bluetooth.range)" != 0 ]; then
         can sbc-quality && range="--sbc-quality=medium"
         can aac-bitrate && range="$range --aac-bitrate=128000"
     else

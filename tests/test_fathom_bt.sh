@@ -119,6 +119,12 @@ check "start again: bluealsa's help not asked for again" '[ "$out" = on ] && ! g
 check "start again: longer range: SBC medium, AAC 128 kb/s, no aptX" '[ "$(cat $T/st/ba)" = "-p a2dp-source --io-rt-priority=10 --sbc-quality=medium --aac-bitrate=128000 --a2dp-force-audio-cd --a2dp-volume" ]'
 $T/fathom-bt stop >/dev/null 2>&1
 
+# 2b. No setting at all (a card that never chose): Longer range, the default
+begin; : > $T/sd/settings.ini
+$T/fathom-bt start >/dev/null 2>&1; sleep 0.2
+check "no setting: longer range by default" '[ "$(cat $T/st/ba)" = "-p a2dp-source --io-rt-priority=10 --sbc-quality=medium --aac-bitrate=128000 --a2dp-force-audio-cd --a2dp-volume" ]'
+$T/fathom-bt stop >/dev/null 2>&1
+
 # 3. Another bluealsa in its place (an older one: no aptX, no real-time option): asked again
 echo "# another build" >> $T/bt/usr/bin/bluealsad
 printf 'Usage:\n  --sbc-quality=MODE\nAvailable BT profiles:\n  - a2dp-source\tAdvanced Audio Source (v1.4)\n  a2dp-source:\tSBC\n' > $T/st/ba-help

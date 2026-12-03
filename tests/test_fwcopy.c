@@ -187,6 +187,10 @@ int main(void)
     /* No stock system: no UBI header at the start */
     g_flash[0] = 0;
     CHECK(fwc_scan(&f, files, 4) < 0);
+    free(node_buf);
+    free(f.inodes);
+    free(f.data);
+    free(f.peb);
 
     static const uint8_t hcd[] = {0x2e, 0xfc, 0x00, 0x4c, 0xfc, 0x02, 0x01, 0x02};
     CHECK(fwc_check_hcd(hcd, sizeof hcd));

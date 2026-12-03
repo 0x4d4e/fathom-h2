@@ -14,7 +14,12 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(FATHOM_BUILD_SIM "Build the desktop simulator (needs SDL2)" ON)
+option(FATHOM_WERROR "Treat warnings as errors" OFF)
 set(FATHOM_WARNINGS -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes)
+if(FATHOM_WERROR)
+  # GCC's -Wformat-truncation flags deliberate snprintf truncation (clang doesn't): left a warning.
+  list(APPEND FATHOM_WARNINGS -Werror -Wno-error=format-truncation)
+endif()
 
 # --- core libraries (also compiled into the device player) ---
 set(FATHOM_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
@@ -216,7 +221,7 @@ if(JPEG_FOUND)
 endif()
 # h2boot's fallback to the previous kernel: its own code, on a folder for a card
 fathom_test(bootpick SOURCES bootloader/fathom/bootpick.c DEFS BOOTPICK_HOST)
-fathom_test(bootlight SOURCES bootloader/fathom/bootlight.c DEFS BOOTLIGHT_HOST INCLUDES bootloader/fathom)
+fathom_test(bootlight SOURCES bootloader/fathom/bootlight.c DEFS BOOTLIGHT_HOST INCLUDES bootloader/fathom LIBS m)
 fathom_test(pcmring SOURCES app/audio/pcmring.c INCLUDES app)
 fathom_test(batlog LIBS fathom_core)
 fathom_test(wifitxt LIBS fathom_core)

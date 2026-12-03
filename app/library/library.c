@@ -1021,6 +1021,11 @@ static void walk(const char *dir, pathvec_t *pv, pathvec_t *plv, pathvec_t *cv, 
 }
 
 static int cmp_pent(const void *a, const void *b) { return strcmp(((const pent_t *)a)->p, ((const pent_t *)b)->p); }
+/* A list sorted by path; an empty one left alone (its v can be NULL, and qsort(NULL, 0) is undefined) */
+static void pv_sort(pathvec_t *pv)
+{
+    if (pv->n) qsort(pv->v, (size_t)pv->n, sizeof *pv->v, cmp_pent);
+}
 
 /* ---------- the fast walk ----------
  * Listing the music folder through the kernel costs ~20 s on the H2's card;
@@ -1209,8 +1214,8 @@ static int fast_walk(library_t *lib, const char *root, pathvec_t *pv, pathvec_t 
     fw_ctx_t c = {pv, plv, cv, iv, &lib->cancel};
     known_t *known = pv->known;
     if ((g_fatwalk ? g_fatwalk : fatwalk)(lib->fw_dev, lib->fw_mount, rel, fw_file, &c) == 0 && !lib->cancel) {
-        qsort(pv->v, (size_t)pv->n, sizeof *pv->v, cmp_pent);
-        qsort(cv->v, (size_t)cv->n, sizeof *cv->v, cmp_pent);
+        pv_sort(pv);
+        pv_sort(cv);
         /* every track ticked off and no other music file or sheet: the
          * library's files are the listing's (no second pass over the table) */
         if (known && !pv->n && !cv->n && !pv->failed && known->n_same == known->rows) return 1;
@@ -3449,7 +3454,7 @@ void playlist_sort_key(const char *path, char *sort, size_t cap)
 static int scan_playlists(library_t *lib, pathvec_t *plv, int tracks_changed, batch_t *b, int64_t pl_before)
 {
     sqlite3 *db = lib->db;
-    qsort(plv->v, (size_t)plv->n, sizeof *plv->v, cmp_pent);
+    pv_sort(plv);
     sqlite3_stmt *exact = prep(db, "SELECT id FROM tracks WHERE path=?");
     sqlite3_stmt *was = prep(db, "SELECT id FROM moved WHERE path=?");
     /* an entry naming a file a CUE sheet splits (a playlist made before, or
@@ -4611,9 +4616,9 @@ static int scan_once(library_t *lib, const char *root, lib_progress_cb cb, void 
         return -1;
     }
     pv.known = known;                              /* (pv_free forgets it) */
-    qsort(iv.v, (size_t)iv.n, sizeof *iv.v, cmp_pent);
-    qsort(pv.v, (size_t)pv.n, sizeof *pv.v, cmp_pent);
-    qsort(cv.v, (size_t)cv.n, sizeof *cv.v, cmp_pent);
+    pv_sort(&iv);
+    pv_sort(&pv);
+    pv_sort(&cv);
     /* The whole listing as the last finished scan saw it, and nothing left to
      * do from before (a scan cut short, tags or covers a newer version reads):
      * the library is as it should be. Nothing more is read (with 50,000 songs,

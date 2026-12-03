@@ -26,7 +26,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # USB-boot host tool (jztool-style)
         libusb-1.0-0-dev \
         ccache \
+        # the update image on Linux (tools/release/make-upt.sh)
+        genisoimage \
     && rm -rf /var/lib/apt/lists/*
+
+# Host-side tests and simulator: the player's libraries (the list CI installs too).
+COPY host-test-packages.txt /tmp/
+RUN apt-get update \
+    && grep -v '^#' /tmp/host-test-packages.txt | xargs apt-get install -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* /tmp/host-test-packages.txt
 
 # Build as an unprivileged user; run.sh passes the Mac user's uid/gid.
 ARG UID=1000

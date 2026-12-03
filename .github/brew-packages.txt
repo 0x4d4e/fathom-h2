@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms under GPLv3 section 7: see LICENSE.
+#
+# The Homebrew packages the host tests and the simulator need on macOS:
+# installed by CI (.github/workflows/ci.yml). One per line; # comments.
+# (cmake and python3 come with the runner; zlib with macOS.)
+ninja
+pkgconf
+sdl2
+sqlite
+flac
+mpg123
+jpeg-turbo
+ffmpeg
+libvorbis
+libogg
+mbedtls@3

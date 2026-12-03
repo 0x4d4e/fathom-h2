@@ -3,7 +3,7 @@
 #
 # Host-side checks: the tests and the simulator built with warnings as errors,
 # and again under AddressSanitizer and UndefinedBehaviorSanitizer (the
-# simulator headless there: no SDL in a sanitized program).
+# simulator headless there: no SDL in a sanitized program); and on macOS.
 name: CI
 
 on:
@@ -11,6 +11,7 @@ on:
   push:
     branches: [main]
   workflow_call:
+  workflow_dispatch:
 
 # A newer push to the same pull request or branch cancels the run before it.
 # The group's name is this workflow's own: called from another workflow,
@@ -58,3 +59,28 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure -j"$(nproc)"
+
+  # The same build and tests on a Mac (Apple silicon), with Apple's clang and
+  # the libraries from Homebrew (one list: .github/brew-packages.txt).
+  macos:
+    name: Tests (macOS, -Werror)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages
+        run: |
+          grep -v '^#' .github/brew-packages.txt | xargs brew install
+          # the keg-only ones aren't on pkg-config's path by themselves
+          for f in sqlite jpeg-turbo mbedtls@3; do
+            echo "$(brew --prefix $f)/lib/pkgconfig"
+          done | paste -sd: - | sed 's/^/PKG_CONFIG_PATH=/' >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DFATHOM_WERROR=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j"$(sysctl -n hw.ncpu)"

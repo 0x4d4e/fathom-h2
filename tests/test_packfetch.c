@@ -72,7 +72,8 @@ static int64_t fake_download(const char *url, const char *path, http_progress_fn
 {
     snprintf(g_asked, sizeof g_asked, "%s", url);
     g_calls++;
-    for (int waited = 0; waited < g_slow_ms; waited += 20) {     /* a slow server */
+    /* a slow server (by the clock: a loaded machine sleeps longer than asked) */
+    for (int64_t t0 = (int64_t)clock_ms(); (int64_t)clock_ms() - t0 < g_slow_ms; ) {
         if (!g_deaf && abort && *abort) return -1;
         usleep(20000);
     }

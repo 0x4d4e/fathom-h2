@@ -61,12 +61,17 @@ static uint32_t now_pos(player_t *p)
  * priority): waits end as soon as their condition holds, so they're long
  * (SLOW), and a check never depends on seeing a 0.3 s track as it plays. */
 #define SLOW 15000
+/* (by the clock, not by counting sleeps: a loaded machine, macOS CI's, sleeps longer than asked) */
 #define WAIT_FOR(p, cond, ms) do { \
-    for (int w_ = 0; w_ < (ms) / 10 && !(cond); w_++) { player_tick(p); t_sleep_ms(10); } \
+    uint64_t w_end_ = (uint64_t)clock_ms() + (uint64_t)(ms); \
+    while ((uint64_t)clock_ms() < w_end_ && !(cond)) { player_tick(p); t_sleep_ms(10); } \
     player_tick(p); \
 } while (0)
 /* The same without a player: until `cond` holds or SLOW passes */
-#define WAIT_UNTIL(cond) do { for (int w_ = 0; w_ < SLOW / 10 && !(cond); w_++) t_sleep_ms(10); } while (0)
+#define WAIT_UNTIL(cond) do { \
+    uint64_t w_end_ = (uint64_t)clock_ms() + (uint64_t)SLOW; \
+    while ((uint64_t)clock_ms() < w_end_ && !(cond)) t_sleep_ms(10); \
+} while (0)
 
 static uint64_t mono_ms_now(void) { return (uint64_t)clock_ms(); }
 

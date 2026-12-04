@@ -7,6 +7,7 @@
 #   docker/run.sh make -C ...     run a command
 # Downloads and ccache live in the named volume "fathom-cache" so rebuilds are fast.
 # FATHOM_CACHE_VOLUME names another (a copy, for a second build that mustn't share it).
+# FATHOM_DOCKER_ROOT=1 runs the command as root (for rootless Docker).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
@@ -37,7 +38,11 @@ docker run --rm -v "$volume":/cache -u 0 "$image" sh -c "mkdir -p /cache/dl /cac
 
 tty_flag=""
 [ -t 0 ] && tty_flag="-it"
-exec docker run --rm $tty_flag \
+# Under rootless Docker, container root is you and the build user maps to a subordinate
+# uid that can't write to /work. FATHOM_DOCKER_ROOT=1 runs as root instead.
+user_flag=""
+[ "${FATHOM_DOCKER_ROOT:-0}" = 1 ] && user_flag="-u 0"
+exec docker run --rm $tty_flag $user_flag \
     -v "$repo":/work \
     -v "$volume":/cache \
     "$image" "${@:-bash}"

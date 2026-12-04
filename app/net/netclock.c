@@ -204,6 +204,9 @@ int64_t netclock_parse_date(const char *head, size_t n)
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 0                  /* (macOS, for the tests) */
+#endif
 
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>

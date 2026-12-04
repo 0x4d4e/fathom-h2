@@ -119,6 +119,7 @@ static void floor_tests(void)
 #ifdef FATHOM_HAVE_MBEDTLS
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <sys/time.h>      /* (struct timeval: musl's sys/socket.h doesn't bring it) */
@@ -245,7 +246,10 @@ static void *serve(void *arg)
     mbedtls_ssl_conf_own_cert(&conf, &crt, &g_leaf_key);
     if (g_tls12) mbedtls_ssl_conf_max_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_2);
     if (mbedtls_ssl_setup(&ssl, &conf)) goto out;
-    if ((fd = accept(s->lfd, NULL, NULL)) < 0) goto out;
+    /* a client that gives up before connecting: not waited for past 5 s (with poll:
+     * SO_RCVTIMEO doesn't bound accept on macOS) */
+    struct pollfd pl = {.fd = s->lfd, .events = POLLIN};
+    if (poll(&pl, 1, 5000) != 1 || (fd = accept(s->lfd, NULL, NULL)) < 0) goto out;
     struct timeval tv = {5, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     mbedtls_ssl_set_bio(&ssl, &fd, s_send, s_recv, NULL);
@@ -285,8 +289,6 @@ static int ask(const char *pem, const char *answer, const char *ca, int64_t *t, 
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     socklen_t al = sizeof a;
-    struct timeval tv = {5, 0};
-    setsockopt(s->lfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);   /* (accept gives up too) */
     if (bind(s->lfd, (struct sockaddr *)&a, sizeof a) || listen(s->lfd, 1) ||
         getsockname(s->lfd, (struct sockaddr *)&a, &al)) {
         perror("test server");

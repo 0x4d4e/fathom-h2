@@ -58,7 +58,7 @@ jobs:
       - name: Build
         run: cmake --build build
       - name: Test
-        run: ctest --test-dir build --output-on-failure -j"$(nproc)"
+        run: ctest --test-dir build --output-on-failure --timeout 600 -j"$(nproc)"
 
   # The same build and tests on a Mac (Apple silicon), with Apple's clang and
   # the libraries from Homebrew (one list: .github/brew-packages.txt).
@@ -83,4 +83,4 @@ jobs:
       - name: Build
         run: cmake --build build
       - name: Test
-        run: ctest --test-dir build --output-on-failure -j"$(sysctl -n hw.ncpu)"
+        run: ctest --test-dir build --output-on-failure --timeout 600 -j"$(sysctl -n hw.ncpu)"

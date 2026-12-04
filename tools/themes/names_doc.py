@@ -73,6 +73,9 @@ def main():
     bad = 0
     for doc in DOCS:
         path = os.path.join(ROOT, doc)
+        if not os.path.exists(path):           # (the public tree has no export/: nothing to check)
+            print("skip %s: not here" % doc)
+            continue
         have = open(path, encoding="utf-8").read()
         want = fill(have)
         if "--check" in sys.argv[1:]:

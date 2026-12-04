@@ -64,7 +64,7 @@ jobs:
   # the libraries from Homebrew (one list: .github/brew-packages.txt).
   macos:
     name: Tests (macOS, -Werror)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
